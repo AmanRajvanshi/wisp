@@ -1,0 +1,58 @@
+# Every push to main builds the Mac and Windows apps and publishes them as a new release.
+# The version is major.minor from Cargo.toml plus the number of this run, e.g. 0.1.7.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release # one at a time, so releases stay in order
+
+jobs:
+  release:
+    runs-on: macos-15 # builds the Windows version too
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Choose version
+        run: |
+          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml)
+          test -n "$base"
+          echo "VERSION=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+      - name: Build for Windows
+        run: ./tools/build-win.sh
+
+      - name: Build for Mac
+        run: ./tools/build-mac.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'N'
+          | Download | For |
+          |---|---|
+          | `Wisp-mac.zip` | Mac, Intel and Apple Silicon |
+          | `Wisp-x64.exe` | Most Windows 10 and 11 PCs |
+          | `Wisp-arm64.exe` | Windows on ARM |
+
+          These apps are not signed by a registered developer, so the first launch shows a warning.
+          On a Mac, allow it under System Settings > Privacy & Security > Open Anyway.
+          On Windows, choose More info > Run anyway.
+          N
+          gh release create "v$VERSION" dist/Wisp-mac.zip dist/Wisp-x64.exe dist/Wisp-arm64.exe \
+            --target "$GITHUB_SHA" --title "Wisp $VERSION" --notes-file notes.md --generate-notes
