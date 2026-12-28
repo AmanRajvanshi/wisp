@@ -63,12 +63,37 @@ pub unsafe fn CoInitializeEx(
     }
 }
 #[inline]
+pub unsafe fn CoUninitialize() {
+    windows_core::link!("ole32.dll" "system" fn CoUninitialize());
+    unsafe { CoUninitialize() }
+}
+#[inline]
 pub unsafe fn CommandLineToArgvW<P0>(lpcmdline: P0, pnumargs: *mut i32) -> *mut windows_core::PWSTR
 where
     P0: windows_core::Param<windows_core::PCWSTR>,
 {
     windows_core::link!("shell32.dll" "system" fn CommandLineToArgvW(lpcmdline : windows_core::PCWSTR, pnumargs : *mut i32) -> *mut windows_core::PWSTR);
     unsafe { CommandLineToArgvW(lpcmdline.param().abi(), pnumargs as _) }
+}
+#[inline]
+pub unsafe fn CopyFileW<P0, P1>(
+    lpexistingfilename: P0,
+    lpnewfilename: P1,
+    bfailifexists: bool,
+) -> windows_core::Result<()>
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+    P1: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("kernel32.dll" "system" fn CopyFileW(lpexistingfilename : windows_core::PCWSTR, lpnewfilename : windows_core::PCWSTR, bfailifexists : windows_core::BOOL) -> windows_core::BOOL);
+    unsafe {
+        CopyFileW(
+            lpexistingfilename.param().abi(),
+            lpnewfilename.param().abi(),
+            bfailifexists.into(),
+        )
+        .ok()
+    }
 }
 #[inline]
 pub unsafe fn CreateDirectoryW<P0>(
@@ -877,6 +902,11 @@ pub unsafe fn ShowWindow(hwnd: HWND, ncmdshow: SHOW_WINDOW_CMD) -> windows_core:
     unsafe { ShowWindow(hwnd, ncmdshow) }
 }
 #[inline]
+pub unsafe fn Sleep(dwmilliseconds: u32) {
+    windows_core::link!("kernel32.dll" "system" fn Sleep(dwmilliseconds : u32));
+    unsafe { Sleep(dwmilliseconds) }
+}
+#[inline]
 pub unsafe fn SystemParametersInfoW(
     uiaction: SYSTEM_PARAMETERS_INFO_ACTION,
     uiparam: u32,
@@ -951,6 +981,310 @@ pub unsafe fn WriteFile(
         )
         .ok()
     }
+}
+windows_core::imp::define_interface!(
+    AsyncActionCompletedHandler,
+    AsyncActionCompletedHandler_Vtbl,
+    0xa4ed5c81_76c9_40bd_8be6_b1d90fb20ae7
+);
+impl windows_core::RuntimeType for AsyncActionCompletedHandler {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl AsyncActionCompletedHandler {
+    pub fn new<
+        F: Fn(windows_core::Ref<IAsyncAction>, AsyncStatus) -> windows_core::Result<()>
+            + Send
+            + 'static,
+    >(
+        invoke: F,
+    ) -> Self {
+        let com = AsyncActionCompletedHandlerBox {
+            vtable: &AsyncActionCompletedHandlerBox::<F>::VTABLE,
+            count: windows_core::imp::RefCount::new(1),
+            invoke,
+        };
+        unsafe { core::mem::transmute(windows_core::imp::Box::new(com)) }
+    }
+    pub fn Invoke<P0>(&self, asyncinfo: P0, asyncstatus: AsyncStatus) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<IAsyncAction>,
+    {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).Invoke)(
+                windows_core::Interface::as_raw(this),
+                asyncinfo.param().abi(),
+                asyncstatus,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct AsyncActionCompletedHandler_Vtbl {
+    base__: windows_core::IUnknown_Vtbl,
+    Invoke: unsafe extern "system" fn(
+        this: *mut core::ffi::c_void,
+        asyncinfo: *mut core::ffi::c_void,
+        asyncstatus: AsyncStatus,
+    ) -> windows_core::HRESULT,
+}
+#[repr(C)]
+struct AsyncActionCompletedHandlerBox<
+    F: Fn(windows_core::Ref<IAsyncAction>, AsyncStatus) -> windows_core::Result<()> + Send + 'static,
+> {
+    vtable: *const AsyncActionCompletedHandler_Vtbl,
+    invoke: F,
+    count: windows_core::imp::RefCount,
+}
+impl<
+        F: Fn(windows_core::Ref<IAsyncAction>, AsyncStatus) -> windows_core::Result<()>
+            + Send
+            + 'static,
+    > AsyncActionCompletedHandlerBox<F>
+{
+    const VTABLE: AsyncActionCompletedHandler_Vtbl = AsyncActionCompletedHandler_Vtbl {
+        base__: windows_core::IUnknown_Vtbl {
+            QueryInterface: Self::QueryInterface,
+            AddRef: Self::AddRef,
+            Release: Self::Release,
+        },
+        Invoke: Self::Invoke,
+    };
+    unsafe extern "system" fn QueryInterface(
+        this: *mut core::ffi::c_void,
+        iid: *const windows_core::GUID,
+        interface: *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            if iid.is_null() || interface.is_null() {
+                return windows_core::HRESULT(-2147467261);
+            }
+            *interface = if *iid == <AsyncActionCompletedHandler as windows_core::Interface>::IID
+                || *iid == <windows_core::IUnknown as windows_core::Interface>::IID
+                || *iid == <windows_core::imp::IAgileObject as windows_core::Interface>::IID
+            {
+                &mut (*this).vtable as *mut _ as _
+            } else if *iid == <windows_core::imp::IMarshal as windows_core::Interface>::IID {
+                (*this).count.add_ref();
+                return windows_core::imp::marshaler(
+                    core::mem::transmute(&mut (*this).vtable as *mut _ as *mut core::ffi::c_void),
+                    interface,
+                );
+            } else {
+                core::ptr::null_mut()
+            };
+            if (*interface).is_null() {
+                windows_core::HRESULT(-2147467262)
+            } else {
+                (*this).count.add_ref();
+                windows_core::HRESULT(0)
+            }
+        }
+    }
+    unsafe extern "system" fn AddRef(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            (*this).count.add_ref()
+        }
+    }
+    unsafe extern "system" fn Release(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            let remaining = (*this).count.release();
+            if remaining == 0 {
+                let _ = windows_core::imp::Box::from_raw(this);
+            }
+            remaining
+        }
+    }
+    unsafe extern "system" fn Invoke(
+        this: *mut core::ffi::c_void,
+        asyncinfo: *mut core::ffi::c_void,
+        asyncstatus: AsyncStatus,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            let this = &mut *(this as *mut *mut core::ffi::c_void as *mut Self);
+            (this.invoke)(core::mem::transmute_copy(&asyncinfo), asyncstatus).into()
+        }
+    }
+}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AsyncOperationCompletedHandler<TResult>(
+    windows_core::IUnknown,
+    core::marker::PhantomData<TResult>,
+)
+where
+    TResult: windows_core::RuntimeType + 'static;
+unsafe impl<TResult: windows_core::RuntimeType + 'static> windows_core::Interface
+    for AsyncOperationCompletedHandler<TResult>
+{
+    type Vtable = AsyncOperationCompletedHandler_Vtbl<TResult>;
+    const IID: windows_core::GUID =
+        windows_core::GUID::from_signature(<Self as windows_core::RuntimeType>::SIGNATURE);
+}
+impl<TResult: windows_core::RuntimeType + 'static> windows_core::RuntimeType
+    for AsyncOperationCompletedHandler<TResult>
+{
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::new()
+        .push_slice(b"pinterface({fcdcf02c-e5d8-4478-915a-4d90b74b83a5}")
+        .push_slice(b";")
+        .push_other(TResult::SIGNATURE)
+        .push_slice(b")");
+}
+impl<TResult: windows_core::RuntimeType + 'static> AsyncOperationCompletedHandler<TResult> {
+    pub fn new<
+        F: Fn(windows_core::Ref<IAsyncOperation<TResult>>, AsyncStatus) -> windows_core::Result<()>
+            + Send
+            + 'static,
+    >(
+        invoke: F,
+    ) -> Self {
+        let com = AsyncOperationCompletedHandlerBox {
+            vtable: &AsyncOperationCompletedHandlerBox::<TResult, F>::VTABLE,
+            count: windows_core::imp::RefCount::new(1),
+            invoke,
+        };
+        unsafe { core::mem::transmute(windows_core::imp::Box::new(com)) }
+    }
+    pub fn Invoke<P0>(&self, asyncinfo: P0, asyncstatus: AsyncStatus) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<IAsyncOperation<TResult>>,
+    {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).Invoke)(
+                windows_core::Interface::as_raw(this),
+                asyncinfo.param().abi(),
+                asyncstatus,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct AsyncOperationCompletedHandler_Vtbl<TResult>
+where
+    TResult: windows_core::RuntimeType + 'static,
+{
+    base__: windows_core::IUnknown_Vtbl,
+    Invoke: unsafe extern "system" fn(
+        this: *mut core::ffi::c_void,
+        asyncinfo: *mut core::ffi::c_void,
+        asyncstatus: AsyncStatus,
+    ) -> windows_core::HRESULT,
+    TResult: core::marker::PhantomData<TResult>,
+}
+#[repr(C)]
+struct AsyncOperationCompletedHandlerBox<
+    TResult,
+    F: Fn(windows_core::Ref<IAsyncOperation<TResult>>, AsyncStatus) -> windows_core::Result<()>
+        + Send
+        + 'static,
+> where
+    TResult: windows_core::RuntimeType + 'static,
+{
+    vtable: *const AsyncOperationCompletedHandler_Vtbl<TResult>,
+    invoke: F,
+    count: windows_core::imp::RefCount,
+}
+impl<
+        TResult: windows_core::RuntimeType + 'static,
+        F: Fn(windows_core::Ref<IAsyncOperation<TResult>>, AsyncStatus) -> windows_core::Result<()>
+            + Send
+            + 'static,
+    > AsyncOperationCompletedHandlerBox<TResult, F>
+{
+    const VTABLE: AsyncOperationCompletedHandler_Vtbl<TResult> =
+        AsyncOperationCompletedHandler_Vtbl::<TResult> {
+            base__: windows_core::IUnknown_Vtbl {
+                QueryInterface: Self::QueryInterface,
+                AddRef: Self::AddRef,
+                Release: Self::Release,
+            },
+            Invoke: Self::Invoke,
+            TResult: core::marker::PhantomData::<TResult>,
+        };
+    unsafe extern "system" fn QueryInterface(
+        this: *mut core::ffi::c_void,
+        iid: *const windows_core::GUID,
+        interface: *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            if iid.is_null() || interface.is_null() {
+                return windows_core::HRESULT(-2147467261);
+            }
+            *interface = if *iid
+                == <AsyncOperationCompletedHandler<TResult> as windows_core::Interface>::IID
+                || *iid == <windows_core::IUnknown as windows_core::Interface>::IID
+                || *iid == <windows_core::imp::IAgileObject as windows_core::Interface>::IID
+            {
+                &mut (*this).vtable as *mut _ as _
+            } else if *iid == <windows_core::imp::IMarshal as windows_core::Interface>::IID {
+                (*this).count.add_ref();
+                return windows_core::imp::marshaler(
+                    core::mem::transmute(&mut (*this).vtable as *mut _ as *mut core::ffi::c_void),
+                    interface,
+                );
+            } else {
+                core::ptr::null_mut()
+            };
+            if (*interface).is_null() {
+                windows_core::HRESULT(-2147467262)
+            } else {
+                (*this).count.add_ref();
+                windows_core::HRESULT(0)
+            }
+        }
+    }
+    unsafe extern "system" fn AddRef(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            (*this).count.add_ref()
+        }
+    }
+    unsafe extern "system" fn Release(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let this = this as *mut *mut core::ffi::c_void as *mut Self;
+            let remaining = (*this).count.release();
+            if remaining == 0 {
+                let _ = windows_core::imp::Box::from_raw(this);
+            }
+            remaining
+        }
+    }
+    unsafe extern "system" fn Invoke(
+        this: *mut core::ffi::c_void,
+        asyncinfo: *mut core::ffi::c_void,
+        asyncstatus: AsyncStatus,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            let this = &mut *(this as *mut *mut core::ffi::c_void as *mut Self);
+            (this.invoke)(core::mem::transmute_copy(&asyncinfo), asyncstatus).into()
+        }
+    }
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AsyncStatus(pub i32);
+impl AsyncStatus {
+    pub const Canceled: Self = Self(2i32);
+    pub const Completed: Self = Self(1i32);
+    pub const Error: Self = Self(3i32);
+    pub const Started: Self = Self(0i32);
+}
+impl windows_core::TypeKind for AsyncStatus {
+    type TypeKind = windows_core::CopyType;
+}
+impl windows_core::RuntimeType for AsyncStatus {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"enum(Windows.Foundation.AsyncStatus;i4)");
 }
 pub const BLACK_BRUSH: GET_STOCK_OBJECT_FLAGS = GET_STOCK_OBJECT_FLAGS(4i32);
 #[repr(transparent)]
@@ -1029,6 +1363,7 @@ impl core::ops::Not for COINIT {
     }
 }
 pub const COINIT_APARTMENTTHREADED: COINIT = COINIT(2i32);
+pub const COINIT_MULTITHREADED: COINIT = COINIT(0i32);
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct COLORREF(pub u32);
@@ -1565,6 +1900,8 @@ pub const GENERIC_WRITE: GENERIC_ACCESS_RIGHTS = GENERIC_ACCESS_RIGHTS(107374182
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GET_STOCK_OBJECT_FLAGS(pub i32);
+pub const GUID_NULL: windows_core::GUID =
+    windows_core::GUID::from_u128(0x00000000_0000_0000_0000_000000000000);
 pub const GWL_EXSTYLE: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(-20i32);
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1907,6 +2244,580 @@ impl From<HWND> for HANDLE {
     fn from(value: HWND) -> Self {
         Self(value.0)
     }
+}
+windows_core::imp::define_interface!(
+    IAsyncAction,
+    IAsyncAction_Vtbl,
+    0x5a648006_843a_4da9_865b_9d26e5dfad7b
+);
+impl windows_core::RuntimeType for IAsyncAction {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IAsyncAction,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(IAsyncAction, IAsyncInfo);
+impl IAsyncAction {
+    pub fn SetCompleted<P0>(&self, handler: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<AsyncActionCompletedHandler>,
+    {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).SetCompleted)(
+                windows_core::Interface::as_raw(this),
+                handler.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub fn Completed(&self) -> windows_core::Result<AsyncActionCompletedHandler> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Completed)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn GetResults(&self) -> windows_core::Result<()> {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).GetResults)(windows_core::Interface::as_raw(
+                this,
+            ))
+            .ok()
+        }
+    }
+    pub fn Id(&self) -> windows_core::Result<u32> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Id)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Status(&self) -> windows_core::Result<AsyncStatus> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Status)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ErrorCode(&self) -> windows_core::Result<windows_core::HRESULT> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ErrorCode)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Cancel(&self) -> windows_core::Result<()> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            (windows_core::Interface::vtable(this).Cancel)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+    pub fn Close(&self) -> windows_core::Result<()> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            (windows_core::Interface::vtable(this).Close)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+}
+unsafe impl Send for IAsyncAction {}
+unsafe impl Sync for IAsyncAction {}
+impl windows_core::RuntimeName for IAsyncAction {
+    const NAME: &'static str = "Windows.Foundation.IAsyncAction";
+}
+pub trait IAsyncAction_Impl: IAsyncInfo_Impl {
+    fn SetCompleted(
+        &self,
+        handler: windows_core::Ref<AsyncActionCompletedHandler>,
+    ) -> windows_core::Result<()>;
+    fn Completed(&self) -> windows_core::Result<AsyncActionCompletedHandler>;
+    fn GetResults(&self) -> windows_core::Result<()>;
+}
+impl IAsyncAction_Vtbl {
+    pub const fn new<Identity: IAsyncAction_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn SetCompleted<Identity: IAsyncAction_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            handler: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IAsyncAction_Impl::SetCompleted(this, core::mem::transmute_copy(&handler)).into()
+            }
+        }
+        unsafe extern "system" fn Completed<Identity: IAsyncAction_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncAction_Impl::Completed(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetResults<Identity: IAsyncAction_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IAsyncAction_Impl::GetResults(this).into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IAsyncAction, OFFSET>(),
+            SetCompleted: SetCompleted::<Identity, OFFSET>,
+            Completed: Completed::<Identity, OFFSET>,
+            GetResults: GetResults::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IAsyncAction as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IAsyncAction_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub SetCompleted: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Completed: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetResults: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IAsyncInfo,
+    IAsyncInfo_Vtbl,
+    0x00000036_0000_0000_c000_000000000046
+);
+impl windows_core::RuntimeType for IAsyncInfo {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IAsyncInfo,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IAsyncInfo {
+    pub fn Id(&self) -> windows_core::Result<u32> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Id)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Status(&self) -> windows_core::Result<AsyncStatus> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Status)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ErrorCode(&self) -> windows_core::Result<windows_core::HRESULT> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ErrorCode)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Cancel(&self) -> windows_core::Result<()> {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).Cancel)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+    pub fn Close(&self) -> windows_core::Result<()> {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).Close)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+}
+impl windows_core::RuntimeName for IAsyncInfo {
+    const NAME: &'static str = "Windows.Foundation.IAsyncInfo";
+}
+pub trait IAsyncInfo_Impl: windows_core::IUnknownImpl {
+    fn Id(&self) -> windows_core::Result<u32>;
+    fn Status(&self) -> windows_core::Result<AsyncStatus>;
+    fn ErrorCode(&self) -> windows_core::Result<windows_core::HRESULT>;
+    fn Cancel(&self) -> windows_core::Result<()>;
+    fn Close(&self) -> windows_core::Result<()>;
+}
+impl IAsyncInfo_Vtbl {
+    pub const fn new<Identity: IAsyncInfo_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Id<Identity: IAsyncInfo_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncInfo_Impl::Id(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Status<Identity: IAsyncInfo_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut AsyncStatus,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncInfo_Impl::Status(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn ErrorCode<Identity: IAsyncInfo_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut windows_core::HRESULT,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncInfo_Impl::ErrorCode(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Cancel<Identity: IAsyncInfo_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IAsyncInfo_Impl::Cancel(this).into()
+            }
+        }
+        unsafe extern "system" fn Close<Identity: IAsyncInfo_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IAsyncInfo_Impl::Close(this).into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IAsyncInfo, OFFSET>(),
+            Id: Id::<Identity, OFFSET>,
+            Status: Status::<Identity, OFFSET>,
+            ErrorCode: ErrorCode::<Identity, OFFSET>,
+            Cancel: Cancel::<Identity, OFFSET>,
+            Close: Close::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IAsyncInfo as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IAsyncInfo_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub Id: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub Status: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut AsyncStatus,
+    ) -> windows_core::HRESULT,
+    pub ErrorCode: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut windows_core::HRESULT,
+    ) -> windows_core::HRESULT,
+    pub Cancel: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub Close: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IAsyncOperation<TResult>(windows_core::IUnknown, core::marker::PhantomData<TResult>)
+where
+    TResult: windows_core::RuntimeType + 'static;
+impl<TResult: windows_core::RuntimeType + 'static>
+    windows_core::imp::CanInto<windows_core::IUnknown> for IAsyncOperation<TResult>
+{
+}
+impl<TResult: windows_core::RuntimeType + 'static>
+    windows_core::imp::CanInto<windows_core::IInspectable> for IAsyncOperation<TResult>
+{
+}
+unsafe impl<TResult: windows_core::RuntimeType + 'static> windows_core::Interface
+    for IAsyncOperation<TResult>
+{
+    type Vtable = IAsyncOperation_Vtbl<TResult>;
+    const IID: windows_core::GUID =
+        windows_core::GUID::from_signature(<Self as windows_core::RuntimeType>::SIGNATURE);
+}
+impl<TResult: windows_core::RuntimeType + 'static> windows_core::RuntimeType
+    for IAsyncOperation<TResult>
+{
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::new()
+        .push_slice(b"pinterface({9fc2b0bb-e446-44e2-aa61-9cab8f636af2}")
+        .push_slice(b";")
+        .push_other(TResult::SIGNATURE)
+        .push_slice(b")");
+}
+impl<TResult: windows_core::RuntimeType + 'static> windows_core::imp::CanInto<IAsyncInfo>
+    for IAsyncOperation<TResult>
+{
+    const QUERY: bool = true;
+}
+impl<TResult: windows_core::RuntimeType + 'static> IAsyncOperation<TResult> {
+    pub fn SetCompleted<P0>(&self, handler: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<AsyncOperationCompletedHandler<TResult>>,
+    {
+        let this = self;
+        unsafe {
+            (windows_core::Interface::vtable(this).SetCompleted)(
+                windows_core::Interface::as_raw(this),
+                handler.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub fn Completed(&self) -> windows_core::Result<AsyncOperationCompletedHandler<TResult>> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Completed)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn GetResults(&self) -> windows_core::Result<TResult> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetResults)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn Id(&self) -> windows_core::Result<u32> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Id)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Status(&self) -> windows_core::Result<AsyncStatus> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Status)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ErrorCode(&self) -> windows_core::Result<windows_core::HRESULT> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ErrorCode)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Cancel(&self) -> windows_core::Result<()> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            (windows_core::Interface::vtable(this).Cancel)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+    pub fn Close(&self) -> windows_core::Result<()> {
+        let this = &windows_core::Interface::cast::<IAsyncInfo>(self)?;
+        unsafe {
+            (windows_core::Interface::vtable(this).Close)(windows_core::Interface::as_raw(this))
+                .ok()
+        }
+    }
+}
+unsafe impl<TResult: windows_core::RuntimeType + 'static> Send for IAsyncOperation<TResult> {}
+unsafe impl<TResult: windows_core::RuntimeType + 'static> Sync for IAsyncOperation<TResult> {}
+impl<TResult: windows_core::RuntimeType + 'static> windows_core::RuntimeName
+    for IAsyncOperation<TResult>
+{
+    const NAME: &'static str = "Windows.Foundation.IAsyncOperation";
+}
+pub trait IAsyncOperation_Impl<TResult>: IAsyncInfo_Impl
+where
+    TResult: windows_core::RuntimeType + 'static,
+{
+    fn SetCompleted(
+        &self,
+        handler: windows_core::Ref<AsyncOperationCompletedHandler<TResult>>,
+    ) -> windows_core::Result<()>;
+    fn Completed(&self) -> windows_core::Result<AsyncOperationCompletedHandler<TResult>>;
+    fn GetResults(&self) -> windows_core::Result<TResult>;
+}
+impl<TResult: windows_core::RuntimeType + 'static> IAsyncOperation_Vtbl<TResult> {
+    pub const fn new<Identity: IAsyncOperation_Impl<TResult>, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn SetCompleted<
+            TResult: windows_core::RuntimeType + 'static,
+            Identity: IAsyncOperation_Impl<TResult>,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            handler: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IAsyncOperation_Impl::SetCompleted(this, core::mem::transmute_copy(&handler)).into()
+            }
+        }
+        unsafe extern "system" fn Completed<
+            TResult: windows_core::RuntimeType + 'static,
+            Identity: IAsyncOperation_Impl<TResult>,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncOperation_Impl::Completed(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetResults<
+            TResult: windows_core::RuntimeType + 'static,
+            Identity: IAsyncOperation_Impl<TResult>,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut windows_core::AbiType<TResult>,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IAsyncOperation_Impl::GetResults(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                IAsyncOperation<TResult>,
+                OFFSET,
+            >(),
+            SetCompleted: SetCompleted::<TResult, Identity, OFFSET>,
+            Completed: Completed::<TResult, Identity, OFFSET>,
+            GetResults: GetResults::<TResult, Identity, OFFSET>,
+            TResult: core::marker::PhantomData::<TResult>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IAsyncOperation<TResult> as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IAsyncOperation_Vtbl<TResult>
+where
+    TResult: windows_core::RuntimeType + 'static,
+{
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub SetCompleted: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Completed: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetResults: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut windows_core::AbiType<TResult>,
+    ) -> windows_core::HRESULT,
+    TResult: core::marker::PhantomData<TResult>,
 }
 windows_core::imp::define_interface!(
     ID3D11Buffer,
@@ -7276,6 +8187,460 @@ impl IDXGISwapChain_Vtbl {
 }
 impl windows_core::RuntimeName for IDXGISwapChain {}
 windows_core::imp::define_interface!(
+    IInputStreamReference,
+    IInputStreamReference_Vtbl,
+    0x43929d18_5ec9_4b5a_919c_4205b0c804b6
+);
+impl windows_core::RuntimeType for IInputStreamReference {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IInputStreamReference,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeName for IInputStreamReference {
+    const NAME: &'static str = "Windows.Storage.Streams.IInputStreamReference";
+}
+pub trait IInputStreamReference_Impl: windows_core::IUnknownImpl {}
+impl IInputStreamReference_Vtbl {
+    pub const fn new<Identity: IInputStreamReference_Impl, const OFFSET: isize>() -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IInputStreamReference, OFFSET>(
+            ),
+            OpenSequentialReadAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IInputStreamReference as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IInputStreamReference_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    OpenSequentialReadAsync: usize,
+}
+windows_core::imp::define_interface!(
+    ILockScreenImageFeedStatics,
+    ILockScreenImageFeedStatics_Vtbl,
+    0x2c0d73f6_03a9_41a6_9b01_495251ff51d5
+);
+impl windows_core::RuntimeType for ILockScreenImageFeedStatics {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for ILockScreenImageFeedStatics {
+    const NAME: &'static str = "Windows.System.UserProfile.ILockScreenImageFeedStatics";
+}
+pub trait ILockScreenImageFeedStatics_Impl: windows_core::IUnknownImpl {
+    fn TryRemoveImageFeed(&self) -> windows_core::Result<bool>;
+}
+impl ILockScreenImageFeedStatics_Vtbl {
+    pub const fn new<Identity: ILockScreenImageFeedStatics_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn TryRemoveImageFeed<
+            Identity: ILockScreenImageFeedStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ILockScreenImageFeedStatics_Impl::TryRemoveImageFeed(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                ILockScreenImageFeedStatics,
+                OFFSET,
+            >(),
+            RequestSetImageFeedAsync: 0,
+            TryRemoveImageFeed: TryRemoveImageFeed::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ILockScreenImageFeedStatics as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct ILockScreenImageFeedStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    RequestSetImageFeedAsync: usize,
+    pub TryRemoveImageFeed:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    ILockScreenStatics,
+    ILockScreenStatics_Vtbl,
+    0x3ee9d3ad_b607_40ae_b426_7631d9821269
+);
+impl windows_core::RuntimeType for ILockScreenStatics {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for ILockScreenStatics {
+    const NAME: &'static str = "Windows.System.UserProfile.ILockScreenStatics";
+}
+pub trait ILockScreenStatics_Impl: windows_core::IUnknownImpl {
+    fn OriginalImageFile(&self) -> windows_core::Result<Uri>;
+    fn SetImageFileAsync(
+        &self,
+        value: windows_core::Ref<IStorageFile>,
+    ) -> windows_core::Result<IAsyncAction>;
+}
+impl ILockScreenStatics_Vtbl {
+    pub const fn new<Identity: ILockScreenStatics_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn OriginalImageFile<
+            Identity: ILockScreenStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ILockScreenStatics_Impl::OriginalImageFile(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetImageFileAsync<
+            Identity: ILockScreenStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ILockScreenStatics_Impl::SetImageFileAsync(
+                    this,
+                    core::mem::transmute_copy(&value),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, ILockScreenStatics, OFFSET>(),
+            OriginalImageFile: OriginalImageFile::<Identity, OFFSET>,
+            GetImageStream: 0,
+            SetImageFileAsync: SetImageFileAsync::<Identity, OFFSET>,
+            SetImageStreamAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ILockScreenStatics as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct ILockScreenStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub OriginalImageFile: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    GetImageStream: usize,
+    pub SetImageFileAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    SetImageStreamAsync: usize,
+}
+windows_core::imp::define_interface!(
+    IMF2DBuffer,
+    IMF2DBuffer_Vtbl,
+    0x7dc9d5f9_9ed9_44ec_9bbf_0600bb589fbb
+);
+windows_core::imp::interface_hierarchy!(IMF2DBuffer, windows_core::IUnknown);
+impl IMF2DBuffer {
+    pub unsafe fn Lock2D(
+        &self,
+        ppbscanline0: *mut *mut u8,
+        plpitch: *mut i32,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Lock2D)(
+                windows_core::Interface::as_raw(self),
+                ppbscanline0 as _,
+                plpitch as _,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn Unlock2D(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Unlock2D)(windows_core::Interface::as_raw(self))
+                .ok()
+        }
+    }
+    pub unsafe fn GetScanline0AndPitch(
+        &self,
+        pbscanline0: *mut *mut u8,
+        plpitch: *mut i32,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).GetScanline0AndPitch)(
+                windows_core::Interface::as_raw(self),
+                pbscanline0 as _,
+                plpitch as _,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn IsContiguousFormat(&self) -> windows_core::Result<windows_core::BOOL> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsContiguousFormat)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn GetContiguousLength(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetContiguousLength)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn ContiguousCopyTo(&self, pbdestbuffer: &mut [u8]) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ContiguousCopyTo)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute(pbdestbuffer.as_ptr()),
+                pbdestbuffer.len().try_into().unwrap(),
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn ContiguousCopyFrom(&self, pbsrcbuffer: &[u8]) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ContiguousCopyFrom)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute(pbsrcbuffer.as_ptr()),
+                pbsrcbuffer.len().try_into().unwrap(),
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IMF2DBuffer_Vtbl {
+    pub base__: windows_core::IUnknown_Vtbl,
+    pub Lock2D: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut u8,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub Unlock2D: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub GetScanline0AndPitch: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut u8,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub IsContiguousFormat: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut windows_core::BOOL,
+    ) -> windows_core::HRESULT,
+    pub GetContiguousLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub ContiguousCopyTo:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32) -> windows_core::HRESULT,
+    pub ContiguousCopyFrom:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *const u8, u32) -> windows_core::HRESULT,
+}
+pub trait IMF2DBuffer_Impl: windows_core::IUnknownImpl {
+    fn Lock2D(&self, ppbscanline0: *mut *mut u8, plpitch: *mut i32) -> windows_core::Result<()>;
+    fn Unlock2D(&self) -> windows_core::Result<()>;
+    fn GetScanline0AndPitch(
+        &self,
+        pbscanline0: *mut *mut u8,
+        plpitch: *mut i32,
+    ) -> windows_core::Result<()>;
+    fn IsContiguousFormat(&self) -> windows_core::Result<windows_core::BOOL>;
+    fn GetContiguousLength(&self) -> windows_core::Result<u32>;
+    fn ContiguousCopyTo(
+        &self,
+        pbdestbuffer: *mut u8,
+        cbdestbuffer: u32,
+    ) -> windows_core::Result<()>;
+    fn ContiguousCopyFrom(
+        &self,
+        pbsrcbuffer: *const u8,
+        cbsrcbuffer: u32,
+    ) -> windows_core::Result<()>;
+}
+impl IMF2DBuffer_Vtbl {
+    pub const fn new<Identity: IMF2DBuffer_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Lock2D<Identity: IMF2DBuffer_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            ppbscanline0: *mut *mut u8,
+            plpitch: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMF2DBuffer_Impl::Lock2D(
+                    this,
+                    core::mem::transmute_copy(&ppbscanline0),
+                    core::mem::transmute_copy(&plpitch),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn Unlock2D<Identity: IMF2DBuffer_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMF2DBuffer_Impl::Unlock2D(this).into()
+            }
+        }
+        unsafe extern "system" fn GetScanline0AndPitch<
+            Identity: IMF2DBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pbscanline0: *mut *mut u8,
+            plpitch: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMF2DBuffer_Impl::GetScanline0AndPitch(
+                    this,
+                    core::mem::transmute_copy(&pbscanline0),
+                    core::mem::transmute_copy(&plpitch),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn IsContiguousFormat<
+            Identity: IMF2DBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pfiscontiguous: *mut windows_core::BOOL,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMF2DBuffer_Impl::IsContiguousFormat(this) {
+                    Ok(ok__) => {
+                        pfiscontiguous.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetContiguousLength<
+            Identity: IMF2DBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pcblength: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMF2DBuffer_Impl::GetContiguousLength(this) {
+                    Ok(ok__) => {
+                        pcblength.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn ContiguousCopyTo<
+            Identity: IMF2DBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pbdestbuffer: *mut u8,
+            cbdestbuffer: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMF2DBuffer_Impl::ContiguousCopyTo(
+                    this,
+                    core::mem::transmute_copy(&pbdestbuffer),
+                    core::mem::transmute_copy(&cbdestbuffer),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn ContiguousCopyFrom<
+            Identity: IMF2DBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pbsrcbuffer: *const u8,
+            cbsrcbuffer: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMF2DBuffer_Impl::ContiguousCopyFrom(
+                    this,
+                    core::mem::transmute_copy(&pbsrcbuffer),
+                    core::mem::transmute_copy(&cbsrcbuffer),
+                )
+                .into()
+            }
+        }
+        Self {
+            base__: windows_core::IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            Lock2D: Lock2D::<Identity, OFFSET>,
+            Unlock2D: Unlock2D::<Identity, OFFSET>,
+            GetScanline0AndPitch: GetScanline0AndPitch::<Identity, OFFSET>,
+            IsContiguousFormat: IsContiguousFormat::<Identity, OFFSET>,
+            GetContiguousLength: GetContiguousLength::<Identity, OFFSET>,
+            ContiguousCopyTo: ContiguousCopyTo::<Identity, OFFSET>,
+            ContiguousCopyFrom: ContiguousCopyFrom::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMF2DBuffer as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IMF2DBuffer {}
+windows_core::imp::define_interface!(
     IMFAttributes,
     IMFAttributes_Vtbl,
     0x2cd2d921_c447_44a7_a13c_4adabfc247e3
@@ -8562,6 +9927,193 @@ impl IMFDXGIDeviceManager_Vtbl {
     }
 }
 impl windows_core::RuntimeName for IMFDXGIDeviceManager {}
+windows_core::imp::define_interface!(
+    IMFMediaBuffer,
+    IMFMediaBuffer_Vtbl,
+    0x045fa593_8799_42b8_bc8d_8968c6453507
+);
+windows_core::imp::interface_hierarchy!(IMFMediaBuffer, windows_core::IUnknown);
+impl IMFMediaBuffer {
+    pub unsafe fn Lock(
+        &self,
+        ppbbuffer: *mut *mut u8,
+        pcbmaxlength: Option<*mut u32>,
+        pcbcurrentlength: Option<*mut u32>,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Lock)(
+                windows_core::Interface::as_raw(self),
+                ppbbuffer as _,
+                pcbmaxlength.unwrap_or(core::mem::zeroed()) as _,
+                pcbcurrentlength.unwrap_or(core::mem::zeroed()) as _,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn Unlock(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Unlock)(windows_core::Interface::as_raw(self))
+                .ok()
+        }
+    }
+    pub unsafe fn GetCurrentLength(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetCurrentLength)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn SetCurrentLength(&self, cbcurrentlength: u32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetCurrentLength)(
+                windows_core::Interface::as_raw(self),
+                cbcurrentlength,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetMaxLength(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetMaxLength)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IMFMediaBuffer_Vtbl {
+    pub base__: windows_core::IUnknown_Vtbl,
+    pub Lock: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut u8,
+        *mut u32,
+        *mut u32,
+    ) -> windows_core::HRESULT,
+    pub Unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub GetCurrentLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub SetCurrentLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+    pub GetMaxLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+}
+pub trait IMFMediaBuffer_Impl: windows_core::IUnknownImpl {
+    fn Lock(
+        &self,
+        ppbbuffer: *mut *mut u8,
+        pcbmaxlength: *mut u32,
+        pcbcurrentlength: *mut u32,
+    ) -> windows_core::Result<()>;
+    fn Unlock(&self) -> windows_core::Result<()>;
+    fn GetCurrentLength(&self) -> windows_core::Result<u32>;
+    fn SetCurrentLength(&self, cbcurrentlength: u32) -> windows_core::Result<()>;
+    fn GetMaxLength(&self) -> windows_core::Result<u32>;
+}
+impl IMFMediaBuffer_Vtbl {
+    pub const fn new<Identity: IMFMediaBuffer_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Lock<Identity: IMFMediaBuffer_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            ppbbuffer: *mut *mut u8,
+            pcbmaxlength: *mut u32,
+            pcbcurrentlength: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFMediaBuffer_Impl::Lock(
+                    this,
+                    core::mem::transmute_copy(&ppbbuffer),
+                    core::mem::transmute_copy(&pcbmaxlength),
+                    core::mem::transmute_copy(&pcbcurrentlength),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn Unlock<Identity: IMFMediaBuffer_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFMediaBuffer_Impl::Unlock(this).into()
+            }
+        }
+        unsafe extern "system" fn GetCurrentLength<
+            Identity: IMFMediaBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pcbcurrentlength: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFMediaBuffer_Impl::GetCurrentLength(this) {
+                    Ok(ok__) => {
+                        pcbcurrentlength.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetCurrentLength<
+            Identity: IMFMediaBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            cbcurrentlength: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFMediaBuffer_Impl::SetCurrentLength(
+                    this,
+                    core::mem::transmute_copy(&cbcurrentlength),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn GetMaxLength<
+            Identity: IMFMediaBuffer_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pcbmaxlength: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFMediaBuffer_Impl::GetMaxLength(this) {
+                    Ok(ok__) => {
+                        pcbmaxlength.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            Lock: Lock::<Identity, OFFSET>,
+            Unlock: Unlock::<Identity, OFFSET>,
+            GetCurrentLength: GetCurrentLength::<Identity, OFFSET>,
+            SetCurrentLength: SetCurrentLength::<Identity, OFFSET>,
+            GetMaxLength: GetMaxLength::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMFMediaBuffer as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IMFMediaBuffer {}
 windows_core::imp::define_interface!(
     IMFMediaEngine,
     IMFMediaEngine_Vtbl,
@@ -10516,6 +12068,3133 @@ impl IMFMediaEngineNotify_Vtbl {
     }
 }
 impl windows_core::RuntimeName for IMFMediaEngineNotify {}
+windows_core::imp::define_interface!(
+    IMFMediaType,
+    IMFMediaType_Vtbl,
+    0x44ae0fa8_ea31_4109_8d2e_4cae4997c555
+);
+impl core::ops::Deref for IMFMediaType {
+    type Target = IMFAttributes;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IMFMediaType, windows_core::IUnknown, IMFAttributes);
+impl IMFMediaType {
+    pub unsafe fn GetMajorType(&self) -> windows_core::Result<windows_core::GUID> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetMajorType)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn IsCompressedFormat(&self) -> windows_core::Result<windows_core::BOOL> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsCompressedFormat)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn IsEqual<P0>(&self, pimediatype: P0) -> windows_core::Result<u32>
+    where
+        P0: windows_core::Param<IMFMediaType>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsEqual)(
+                windows_core::Interface::as_raw(self),
+                pimediatype.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn GetRepresentation(
+        &self,
+        guidrepresentation: windows_core::GUID,
+        ppvrepresentation: *mut *mut core::ffi::c_void,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).GetRepresentation)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute(guidrepresentation),
+                ppvrepresentation as _,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn FreeRepresentation(
+        &self,
+        guidrepresentation: windows_core::GUID,
+        pvrepresentation: *const core::ffi::c_void,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).FreeRepresentation)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute(guidrepresentation),
+                pvrepresentation,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IMFMediaType_Vtbl {
+    pub base__: IMFAttributes_Vtbl,
+    pub GetMajorType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut windows_core::GUID,
+    ) -> windows_core::HRESULT,
+    pub IsCompressedFormat: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut windows_core::BOOL,
+    ) -> windows_core::HRESULT,
+    pub IsEqual: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut u32,
+    ) -> windows_core::HRESULT,
+    pub GetRepresentation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FreeRepresentation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        windows_core::GUID,
+        *const core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+pub trait IMFMediaType_Impl: IMFAttributes_Impl {
+    fn GetMajorType(&self) -> windows_core::Result<windows_core::GUID>;
+    fn IsCompressedFormat(&self) -> windows_core::Result<windows_core::BOOL>;
+    fn IsEqual(&self, pimediatype: windows_core::Ref<IMFMediaType>) -> windows_core::Result<u32>;
+    fn GetRepresentation(
+        &self,
+        guidrepresentation: &windows_core::GUID,
+        ppvrepresentation: *mut *mut core::ffi::c_void,
+    ) -> windows_core::Result<()>;
+    fn FreeRepresentation(
+        &self,
+        guidrepresentation: &windows_core::GUID,
+        pvrepresentation: *const core::ffi::c_void,
+    ) -> windows_core::Result<()>;
+}
+impl IMFMediaType_Vtbl {
+    pub const fn new<Identity: IMFMediaType_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn GetMajorType<Identity: IMFMediaType_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pguidmajortype: *mut windows_core::GUID,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFMediaType_Impl::GetMajorType(this) {
+                    Ok(ok__) => {
+                        pguidmajortype.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn IsCompressedFormat<
+            Identity: IMFMediaType_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            pfcompressed: *mut windows_core::BOOL,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFMediaType_Impl::IsCompressedFormat(this) {
+                    Ok(ok__) => {
+                        pfcompressed.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn IsEqual<Identity: IMFMediaType_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pimediatype: *mut core::ffi::c_void,
+            pdwflags: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFMediaType_Impl::IsEqual(this, core::mem::transmute_copy(&pimediatype)) {
+                    Ok(ok__) => {
+                        pdwflags.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetRepresentation<
+            Identity: IMFMediaType_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            guidrepresentation: windows_core::GUID,
+            ppvrepresentation: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFMediaType_Impl::GetRepresentation(
+                    this,
+                    core::mem::transmute(&guidrepresentation),
+                    core::mem::transmute_copy(&ppvrepresentation),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn FreeRepresentation<
+            Identity: IMFMediaType_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            guidrepresentation: windows_core::GUID,
+            pvrepresentation: *const core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFMediaType_Impl::FreeRepresentation(
+                    this,
+                    core::mem::transmute(&guidrepresentation),
+                    core::mem::transmute_copy(&pvrepresentation),
+                )
+                .into()
+            }
+        }
+        Self {
+            base__: IMFAttributes_Vtbl::new::<Identity, OFFSET>(),
+            GetMajorType: GetMajorType::<Identity, OFFSET>,
+            IsCompressedFormat: IsCompressedFormat::<Identity, OFFSET>,
+            IsEqual: IsEqual::<Identity, OFFSET>,
+            GetRepresentation: GetRepresentation::<Identity, OFFSET>,
+            FreeRepresentation: FreeRepresentation::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMFMediaType as windows_core::Interface>::IID
+            || iid == &<IMFAttributes as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IMFMediaType {}
+windows_core::imp::define_interface!(
+    IMFSample,
+    IMFSample_Vtbl,
+    0xc40a00f2_b93a_4d80_ae8c_5a1c634f58e4
+);
+impl core::ops::Deref for IMFSample {
+    type Target = IMFAttributes;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IMFSample, windows_core::IUnknown, IMFAttributes);
+impl IMFSample {
+    pub unsafe fn GetSampleFlags(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetSampleFlags)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn SetSampleFlags(&self, dwsampleflags: u32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSampleFlags)(
+                windows_core::Interface::as_raw(self),
+                dwsampleflags,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetSampleTime(&self) -> windows_core::Result<i64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetSampleTime)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn SetSampleTime(&self, hnssampletime: i64) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSampleTime)(
+                windows_core::Interface::as_raw(self),
+                hnssampletime,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetSampleDuration(&self) -> windows_core::Result<i64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetSampleDuration)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn SetSampleDuration(&self, hnssampleduration: i64) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSampleDuration)(
+                windows_core::Interface::as_raw(self),
+                hnssampleduration,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetBufferCount(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetBufferCount)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn GetBufferByIndex(&self, dwindex: u32) -> windows_core::Result<IMFMediaBuffer> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetBufferByIndex)(
+                windows_core::Interface::as_raw(self),
+                dwindex,
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub unsafe fn ConvertToContiguousBuffer(&self) -> windows_core::Result<IMFMediaBuffer> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ConvertToContiguousBuffer)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub unsafe fn AddBuffer<P0>(&self, pbuffer: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<IMFMediaBuffer>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).AddBuffer)(
+                windows_core::Interface::as_raw(self),
+                pbuffer.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn RemoveBufferByIndex(&self, dwindex: u32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).RemoveBufferByIndex)(
+                windows_core::Interface::as_raw(self),
+                dwindex,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn RemoveAllBuffers(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).RemoveAllBuffers)(
+                windows_core::Interface::as_raw(self),
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetTotalLength(&self) -> windows_core::Result<u32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetTotalLength)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn CopyToBuffer<P0>(&self, pbuffer: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<IMFMediaBuffer>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).CopyToBuffer)(
+                windows_core::Interface::as_raw(self),
+                pbuffer.param().abi(),
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IMFSample_Vtbl {
+    pub base__: IMFAttributes_Vtbl,
+    pub GetSampleFlags:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub SetSampleFlags:
+        unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+    pub GetSampleTime:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i64) -> windows_core::HRESULT,
+    pub SetSampleTime:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    pub GetSampleDuration:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i64) -> windows_core::HRESULT,
+    pub SetSampleDuration:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    pub GetBufferCount:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub GetBufferByIndex: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ConvertToContiguousBuffer: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub AddBuffer: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub RemoveBufferByIndex:
+        unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+    pub RemoveAllBuffers:
+        unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub GetTotalLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> windows_core::HRESULT,
+    pub CopyToBuffer: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+pub trait IMFSample_Impl: IMFAttributes_Impl {
+    fn GetSampleFlags(&self) -> windows_core::Result<u32>;
+    fn SetSampleFlags(&self, dwsampleflags: u32) -> windows_core::Result<()>;
+    fn GetSampleTime(&self) -> windows_core::Result<i64>;
+    fn SetSampleTime(&self, hnssampletime: i64) -> windows_core::Result<()>;
+    fn GetSampleDuration(&self) -> windows_core::Result<i64>;
+    fn SetSampleDuration(&self, hnssampleduration: i64) -> windows_core::Result<()>;
+    fn GetBufferCount(&self) -> windows_core::Result<u32>;
+    fn GetBufferByIndex(&self, dwindex: u32) -> windows_core::Result<IMFMediaBuffer>;
+    fn ConvertToContiguousBuffer(&self) -> windows_core::Result<IMFMediaBuffer>;
+    fn AddBuffer(&self, pbuffer: windows_core::Ref<IMFMediaBuffer>) -> windows_core::Result<()>;
+    fn RemoveBufferByIndex(&self, dwindex: u32) -> windows_core::Result<()>;
+    fn RemoveAllBuffers(&self) -> windows_core::Result<()>;
+    fn GetTotalLength(&self) -> windows_core::Result<u32>;
+    fn CopyToBuffer(&self, pbuffer: windows_core::Ref<IMFMediaBuffer>) -> windows_core::Result<()>;
+}
+impl IMFSample_Vtbl {
+    pub const fn new<Identity: IMFSample_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn GetSampleFlags<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pdwsampleflags: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetSampleFlags(this) {
+                    Ok(ok__) => {
+                        pdwsampleflags.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetSampleFlags<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            dwsampleflags: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::SetSampleFlags(this, core::mem::transmute_copy(&dwsampleflags))
+                    .into()
+            }
+        }
+        unsafe extern "system" fn GetSampleTime<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            phnssampletime: *mut i64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetSampleTime(this) {
+                    Ok(ok__) => {
+                        phnssampletime.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetSampleTime<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            hnssampletime: i64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::SetSampleTime(this, core::mem::transmute_copy(&hnssampletime))
+                    .into()
+            }
+        }
+        unsafe extern "system" fn GetSampleDuration<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            phnssampleduration: *mut i64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetSampleDuration(this) {
+                    Ok(ok__) => {
+                        phnssampleduration.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetSampleDuration<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            hnssampleduration: i64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::SetSampleDuration(
+                    this,
+                    core::mem::transmute_copy(&hnssampleduration),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn GetBufferCount<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pdwbuffercount: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetBufferCount(this) {
+                    Ok(ok__) => {
+                        pdwbuffercount.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetBufferByIndex<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwindex: u32,
+            ppbuffer: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetBufferByIndex(this, core::mem::transmute_copy(&dwindex)) {
+                    Ok(ok__) => {
+                        ppbuffer.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn ConvertToContiguousBuffer<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            ppbuffer: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::ConvertToContiguousBuffer(this) {
+                    Ok(ok__) => {
+                        ppbuffer.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn AddBuffer<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pbuffer: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::AddBuffer(this, core::mem::transmute_copy(&pbuffer)).into()
+            }
+        }
+        unsafe extern "system" fn RemoveBufferByIndex<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwindex: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::RemoveBufferByIndex(this, core::mem::transmute_copy(&dwindex))
+                    .into()
+            }
+        }
+        unsafe extern "system" fn RemoveAllBuffers<
+            Identity: IMFSample_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::RemoveAllBuffers(this).into()
+            }
+        }
+        unsafe extern "system" fn GetTotalLength<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pcbtotallength: *mut u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSample_Impl::GetTotalLength(this) {
+                    Ok(ok__) => {
+                        pcbtotallength.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn CopyToBuffer<Identity: IMFSample_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            pbuffer: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSample_Impl::CopyToBuffer(this, core::mem::transmute_copy(&pbuffer)).into()
+            }
+        }
+        Self {
+            base__: IMFAttributes_Vtbl::new::<Identity, OFFSET>(),
+            GetSampleFlags: GetSampleFlags::<Identity, OFFSET>,
+            SetSampleFlags: SetSampleFlags::<Identity, OFFSET>,
+            GetSampleTime: GetSampleTime::<Identity, OFFSET>,
+            SetSampleTime: SetSampleTime::<Identity, OFFSET>,
+            GetSampleDuration: GetSampleDuration::<Identity, OFFSET>,
+            SetSampleDuration: SetSampleDuration::<Identity, OFFSET>,
+            GetBufferCount: GetBufferCount::<Identity, OFFSET>,
+            GetBufferByIndex: GetBufferByIndex::<Identity, OFFSET>,
+            ConvertToContiguousBuffer: ConvertToContiguousBuffer::<Identity, OFFSET>,
+            AddBuffer: AddBuffer::<Identity, OFFSET>,
+            RemoveBufferByIndex: RemoveBufferByIndex::<Identity, OFFSET>,
+            RemoveAllBuffers: RemoveAllBuffers::<Identity, OFFSET>,
+            GetTotalLength: GetTotalLength::<Identity, OFFSET>,
+            CopyToBuffer: CopyToBuffer::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMFSample as windows_core::Interface>::IID
+            || iid == &<IMFAttributes as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IMFSample {}
+windows_core::imp::define_interface!(
+    IMFSourceReader,
+    IMFSourceReader_Vtbl,
+    0x70ae66f2_c809_4e4f_8915_bdcb406b7993
+);
+windows_core::imp::interface_hierarchy!(IMFSourceReader, windows_core::IUnknown);
+impl IMFSourceReader {
+    pub unsafe fn GetStreamSelection(
+        &self,
+        dwstreamindex: u32,
+    ) -> windows_core::Result<windows_core::BOOL> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetStreamSelection)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub unsafe fn SetStreamSelection(
+        &self,
+        dwstreamindex: u32,
+        fselected: bool,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetStreamSelection)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                fselected.into(),
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetNativeMediaType(
+        &self,
+        dwstreamindex: u32,
+        dwmediatypeindex: u32,
+    ) -> windows_core::Result<IMFMediaType> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetNativeMediaType)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                dwmediatypeindex,
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub unsafe fn GetCurrentMediaType(
+        &self,
+        dwstreamindex: u32,
+    ) -> windows_core::Result<IMFMediaType> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetCurrentMediaType)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub unsafe fn SetCurrentMediaType<P2>(
+        &self,
+        dwstreamindex: u32,
+        pdwreserved: Option<*const u32>,
+        pmediatype: P2,
+    ) -> windows_core::Result<()>
+    where
+        P2: windows_core::Param<IMFMediaType>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetCurrentMediaType)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                pdwreserved.unwrap_or(core::mem::zeroed()) as _,
+                pmediatype.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn ReadSample(
+        &self,
+        dwstreamindex: u32,
+        dwcontrolflags: u32,
+        pdwactualstreamindex: Option<*mut u32>,
+        pdwstreamflags: Option<*mut u32>,
+        plltimestamp: Option<*mut i64>,
+        ppsample: Option<*mut Option<IMFSample>>,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ReadSample)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                dwcontrolflags,
+                pdwactualstreamindex.unwrap_or(core::mem::zeroed()) as _,
+                pdwstreamflags.unwrap_or(core::mem::zeroed()) as _,
+                plltimestamp.unwrap_or(core::mem::zeroed()) as _,
+                ppsample.unwrap_or(core::mem::zeroed()) as _,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn Flush(&self, dwstreamindex: u32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Flush)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+            )
+            .ok()
+        }
+    }
+    pub unsafe fn GetServiceForStream(
+        &self,
+        dwstreamindex: u32,
+        guidservice: *const windows_core::GUID,
+        riid: *const windows_core::GUID,
+        ppvobject: *mut *mut core::ffi::c_void,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).GetServiceForStream)(
+                windows_core::Interface::as_raw(self),
+                dwstreamindex,
+                guidservice,
+                riid,
+                ppvobject as _,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IMFSourceReader_Vtbl {
+    pub base__: windows_core::IUnknown_Vtbl,
+    pub GetStreamSelection: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *mut windows_core::BOOL,
+    ) -> windows_core::HRESULT,
+    pub SetStreamSelection: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        windows_core::BOOL,
+    ) -> windows_core::HRESULT,
+    pub GetNativeMediaType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetCurrentMediaType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetCurrentMediaType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *const u32,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    SetCurrentPosition: usize,
+    pub ReadSample: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        *mut u32,
+        *mut u32,
+        *mut i64,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Flush: unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+    pub GetServiceForStream: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *const windows_core::GUID,
+        *const windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    GetPresentationAttribute: usize,
+}
+pub trait IMFSourceReader_Impl: windows_core::IUnknownImpl {
+    fn GetStreamSelection(&self, dwstreamindex: u32) -> windows_core::Result<windows_core::BOOL>;
+    fn SetStreamSelection(
+        &self,
+        dwstreamindex: u32,
+        fselected: windows_core::BOOL,
+    ) -> windows_core::Result<()>;
+    fn GetNativeMediaType(
+        &self,
+        dwstreamindex: u32,
+        dwmediatypeindex: u32,
+    ) -> windows_core::Result<IMFMediaType>;
+    fn GetCurrentMediaType(&self, dwstreamindex: u32) -> windows_core::Result<IMFMediaType>;
+    fn SetCurrentMediaType(
+        &self,
+        dwstreamindex: u32,
+        pdwreserved: *const u32,
+        pmediatype: windows_core::Ref<IMFMediaType>,
+    ) -> windows_core::Result<()>;
+    fn ReadSample(
+        &self,
+        dwstreamindex: u32,
+        dwcontrolflags: u32,
+        pdwactualstreamindex: *mut u32,
+        pdwstreamflags: *mut u32,
+        plltimestamp: *mut i64,
+        ppsample: windows_core::OutRef<IMFSample>,
+    ) -> windows_core::Result<()>;
+    fn Flush(&self, dwstreamindex: u32) -> windows_core::Result<()>;
+    fn GetServiceForStream(
+        &self,
+        dwstreamindex: u32,
+        guidservice: *const windows_core::GUID,
+        riid: *const windows_core::GUID,
+        ppvobject: *mut *mut core::ffi::c_void,
+    ) -> windows_core::Result<()>;
+}
+impl IMFSourceReader_Vtbl {
+    pub const fn new<Identity: IMFSourceReader_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn GetStreamSelection<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            pfselected: *mut windows_core::BOOL,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSourceReader_Impl::GetStreamSelection(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                ) {
+                    Ok(ok__) => {
+                        pfselected.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetStreamSelection<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            fselected: windows_core::BOOL,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSourceReader_Impl::SetStreamSelection(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                    core::mem::transmute_copy(&fselected),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn GetNativeMediaType<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            dwmediatypeindex: u32,
+            ppmediatype: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSourceReader_Impl::GetNativeMediaType(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                    core::mem::transmute_copy(&dwmediatypeindex),
+                ) {
+                    Ok(ok__) => {
+                        ppmediatype.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetCurrentMediaType<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            ppmediatype: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IMFSourceReader_Impl::GetCurrentMediaType(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                ) {
+                    Ok(ok__) => {
+                        ppmediatype.write(core::mem::transmute(ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SetCurrentMediaType<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            pdwreserved: *const u32,
+            pmediatype: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSourceReader_Impl::SetCurrentMediaType(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                    core::mem::transmute_copy(&pdwreserved),
+                    core::mem::transmute_copy(&pmediatype),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn ReadSample<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            dwcontrolflags: u32,
+            pdwactualstreamindex: *mut u32,
+            pdwstreamflags: *mut u32,
+            plltimestamp: *mut i64,
+            ppsample: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSourceReader_Impl::ReadSample(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                    core::mem::transmute_copy(&dwcontrolflags),
+                    core::mem::transmute_copy(&pdwactualstreamindex),
+                    core::mem::transmute_copy(&pdwstreamflags),
+                    core::mem::transmute_copy(&plltimestamp),
+                    core::mem::transmute_copy(&ppsample),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn Flush<Identity: IMFSourceReader_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSourceReader_Impl::Flush(this, core::mem::transmute_copy(&dwstreamindex)).into()
+            }
+        }
+        unsafe extern "system" fn GetServiceForStream<
+            Identity: IMFSourceReader_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            dwstreamindex: u32,
+            guidservice: *const windows_core::GUID,
+            riid: *const windows_core::GUID,
+            ppvobject: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMFSourceReader_Impl::GetServiceForStream(
+                    this,
+                    core::mem::transmute_copy(&dwstreamindex),
+                    core::mem::transmute_copy(&guidservice),
+                    core::mem::transmute_copy(&riid),
+                    core::mem::transmute_copy(&ppvobject),
+                )
+                .into()
+            }
+        }
+        Self {
+            base__: windows_core::IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            GetStreamSelection: GetStreamSelection::<Identity, OFFSET>,
+            SetStreamSelection: SetStreamSelection::<Identity, OFFSET>,
+            GetNativeMediaType: GetNativeMediaType::<Identity, OFFSET>,
+            GetCurrentMediaType: GetCurrentMediaType::<Identity, OFFSET>,
+            SetCurrentMediaType: SetCurrentMediaType::<Identity, OFFSET>,
+            SetCurrentPosition: 0,
+            ReadSample: ReadSample::<Identity, OFFSET>,
+            Flush: Flush::<Identity, OFFSET>,
+            GetServiceForStream: GetServiceForStream::<Identity, OFFSET>,
+            GetPresentationAttribute: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMFSourceReader as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IMFSourceReader {}
+windows_core::imp::define_interface!(
+    IRandomAccessStreamReference,
+    IRandomAccessStreamReference_Vtbl,
+    0x33ee3134_1dd6_4e3a_8067_d1c162e8642b
+);
+impl windows_core::RuntimeType for IRandomAccessStreamReference {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IRandomAccessStreamReference,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeName for IRandomAccessStreamReference {
+    const NAME: &'static str = "Windows.Storage.Streams.IRandomAccessStreamReference";
+}
+pub trait IRandomAccessStreamReference_Impl: windows_core::IUnknownImpl {}
+impl IRandomAccessStreamReference_Vtbl {
+    pub const fn new<Identity: IRandomAccessStreamReference_Impl, const OFFSET: isize>() -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                IRandomAccessStreamReference,
+                OFFSET,
+            >(),
+            OpenReadAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IRandomAccessStreamReference as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IRandomAccessStreamReference_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    OpenReadAsync: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageFile,
+    IStorageFile_Vtbl,
+    0xfa3f6186_4214_428c_a64c_14c9ac7315ea
+);
+impl windows_core::RuntimeType for IStorageFile {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageFile,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    IStorageFile,
+    IInputStreamReference,
+    IRandomAccessStreamReference,
+    IStorageItem
+);
+impl IStorageFile {
+    pub fn FileType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FileType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn ContentType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ContentType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn CopyAndReplaceAsync<P0>(&self, filetoreplace: P0) -> windows_core::Result<IAsyncAction>
+    where
+        P0: windows_core::Param<IStorageFile>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CopyAndReplaceAsync)(
+                windows_core::Interface::as_raw(this),
+                filetoreplace.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn MoveAndReplaceAsync<P0>(&self, filetoreplace: P0) -> windows_core::Result<IAsyncAction>
+    where
+        P0: windows_core::Param<IStorageFile>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).MoveAndReplaceAsync)(
+                windows_core::Interface::as_raw(this),
+                filetoreplace.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn RenameAsyncOverloadDefaultOptions(
+        &self,
+        desiredname: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RenameAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(desiredname),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn DeleteAsyncOverloadDefaultOptions(&self) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DeleteAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn Name(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Name)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Path(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Path)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageFile {
+    const NAME: &'static str = "Windows.Storage.IStorageFile";
+}
+pub trait IStorageFile_Impl:
+    IInputStreamReference_Impl + IRandomAccessStreamReference_Impl + IStorageItem_Impl
+{
+    fn FileType(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn ContentType(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn CopyAndReplaceAsync(
+        &self,
+        fileToReplace: windows_core::Ref<IStorageFile>,
+    ) -> windows_core::Result<IAsyncAction>;
+    fn MoveAndReplaceAsync(
+        &self,
+        fileToReplace: windows_core::Ref<IStorageFile>,
+    ) -> windows_core::Result<IAsyncAction>;
+}
+impl IStorageFile_Vtbl {
+    pub const fn new<Identity: IStorageFile_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn FileType<Identity: IStorageFile_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFile_Impl::FileType(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn ContentType<Identity: IStorageFile_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFile_Impl::ContentType(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn CopyAndReplaceAsync<
+            Identity: IStorageFile_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            filetoreplace: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFile_Impl::CopyAndReplaceAsync(
+                    this,
+                    core::mem::transmute_copy(&filetoreplace),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn MoveAndReplaceAsync<
+            Identity: IStorageFile_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            filetoreplace: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFile_Impl::MoveAndReplaceAsync(
+                    this,
+                    core::mem::transmute_copy(&filetoreplace),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageFile, OFFSET>(),
+            FileType: FileType::<Identity, OFFSET>,
+            ContentType: ContentType::<Identity, OFFSET>,
+            OpenAsync: 0,
+            OpenTransactedWriteAsync: 0,
+            CopyOverloadDefaultNameAndOptions: 0,
+            CopyOverloadDefaultOptions: 0,
+            CopyOverload: 0,
+            CopyAndReplaceAsync: CopyAndReplaceAsync::<Identity, OFFSET>,
+            MoveOverloadDefaultNameAndOptions: 0,
+            MoveOverloadDefaultOptions: 0,
+            MoveOverload: 0,
+            MoveAndReplaceAsync: MoveAndReplaceAsync::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageFile as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageFile_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub FileType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ContentType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    OpenAsync: usize,
+    OpenTransactedWriteAsync: usize,
+    CopyOverloadDefaultNameAndOptions: usize,
+    CopyOverloadDefaultOptions: usize,
+    CopyOverload: usize,
+    pub CopyAndReplaceAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    MoveOverloadDefaultNameAndOptions: usize,
+    MoveOverloadDefaultOptions: usize,
+    MoveOverload: usize,
+    pub MoveAndReplaceAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IStorageFile2,
+    IStorageFile2_Vtbl,
+    0x954e4bcf_0a77_42fb_b777_c2ed58a52e44
+);
+impl windows_core::RuntimeType for IStorageFile2 {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageFile2,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeName for IStorageFile2 {
+    const NAME: &'static str = "Windows.Storage.IStorageFile2";
+}
+pub trait IStorageFile2_Impl: windows_core::IUnknownImpl {}
+impl IStorageFile2_Vtbl {
+    pub const fn new<Identity: IStorageFile2_Impl, const OFFSET: isize>() -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageFile2, OFFSET>(),
+            OpenWithOptionsAsync: 0,
+            OpenTransactedWriteWithOptionsAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageFile2 as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageFile2_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    OpenWithOptionsAsync: usize,
+    OpenTransactedWriteWithOptionsAsync: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageFilePropertiesWithAvailability,
+    IStorageFilePropertiesWithAvailability_Vtbl,
+    0xafcbbe9b_582b_4133_9648_e44ca46ee491
+);
+impl windows_core::RuntimeType for IStorageFilePropertiesWithAvailability {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageFilePropertiesWithAvailability,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IStorageFilePropertiesWithAvailability {
+    pub fn IsAvailable(&self) -> windows_core::Result<bool> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).IsAvailable)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageFilePropertiesWithAvailability {
+    const NAME: &'static str = "Windows.Storage.IStorageFilePropertiesWithAvailability";
+}
+pub trait IStorageFilePropertiesWithAvailability_Impl: windows_core::IUnknownImpl {
+    fn IsAvailable(&self) -> windows_core::Result<bool>;
+}
+impl IStorageFilePropertiesWithAvailability_Vtbl {
+    pub const fn new<Identity: IStorageFilePropertiesWithAvailability_Impl, const OFFSET: isize>(
+    ) -> Self {
+        unsafe extern "system" fn IsAvailable<
+            Identity: IStorageFilePropertiesWithAvailability_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFilePropertiesWithAvailability_Impl::IsAvailable(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                IStorageFilePropertiesWithAvailability,
+                OFFSET,
+            >(),
+            IsAvailable: IsAvailable::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageFilePropertiesWithAvailability as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageFilePropertiesWithAvailability_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub IsAvailable:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IStorageFileStatics,
+    IStorageFileStatics_Vtbl,
+    0x5984c710_daf2_43c8_8bb4_a4d3eacfd03f
+);
+impl windows_core::RuntimeType for IStorageFileStatics {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IStorageFileStatics {
+    const NAME: &'static str = "Windows.Storage.IStorageFileStatics";
+}
+pub trait IStorageFileStatics_Impl: windows_core::IUnknownImpl {
+    fn GetFileFromPathAsync(
+        &self,
+        path: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>;
+    fn GetFileFromApplicationUriAsync(
+        &self,
+        uri: windows_core::Ref<Uri>,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>;
+    fn CreateStreamedFileFromUriAsync(
+        &self,
+        displayNameWithExtension: &windows_core::HSTRING,
+        uri: windows_core::Ref<Uri>,
+        thumbnail: windows_core::Ref<IRandomAccessStreamReference>,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>;
+    fn ReplaceWithStreamedFileFromUriAsync(
+        &self,
+        fileToReplace: windows_core::Ref<IStorageFile>,
+        uri: windows_core::Ref<Uri>,
+        thumbnail: windows_core::Ref<IRandomAccessStreamReference>,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>;
+}
+impl IStorageFileStatics_Vtbl {
+    pub const fn new<Identity: IStorageFileStatics_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn GetFileFromPathAsync<
+            Identity: IStorageFileStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            path: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFileStatics_Impl::GetFileFromPathAsync(
+                    this,
+                    core::mem::transmute(&path),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn GetFileFromApplicationUriAsync<
+            Identity: IStorageFileStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            uri: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFileStatics_Impl::GetFileFromApplicationUriAsync(
+                    this,
+                    core::mem::transmute_copy(&uri),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn CreateStreamedFileFromUriAsync<
+            Identity: IStorageFileStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            displaynamewithextension: *mut core::ffi::c_void,
+            uri: *mut core::ffi::c_void,
+            thumbnail: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFileStatics_Impl::CreateStreamedFileFromUriAsync(
+                    this,
+                    core::mem::transmute(&displaynamewithextension),
+                    core::mem::transmute_copy(&uri),
+                    core::mem::transmute_copy(&thumbnail),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn ReplaceWithStreamedFileFromUriAsync<
+            Identity: IStorageFileStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            filetoreplace: *mut core::ffi::c_void,
+            uri: *mut core::ffi::c_void,
+            thumbnail: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageFileStatics_Impl::ReplaceWithStreamedFileFromUriAsync(
+                    this,
+                    core::mem::transmute_copy(&filetoreplace),
+                    core::mem::transmute_copy(&uri),
+                    core::mem::transmute_copy(&thumbnail),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageFileStatics, OFFSET>(),
+            GetFileFromPathAsync: GetFileFromPathAsync::<Identity, OFFSET>,
+            GetFileFromApplicationUriAsync: GetFileFromApplicationUriAsync::<Identity, OFFSET>,
+            CreateStreamedFileAsync: 0,
+            ReplaceWithStreamedFileAsync: 0,
+            CreateStreamedFileFromUriAsync: CreateStreamedFileFromUriAsync::<Identity, OFFSET>,
+            ReplaceWithStreamedFileFromUriAsync: ReplaceWithStreamedFileFromUriAsync::<
+                Identity,
+                OFFSET,
+            >,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageFileStatics as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageFileStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub GetFileFromPathAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetFileFromApplicationUriAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    CreateStreamedFileAsync: usize,
+    ReplaceWithStreamedFileAsync: usize,
+    pub CreateStreamedFileFromUriAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ReplaceWithStreamedFileFromUriAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    )
+        -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IStorageFileStatics2,
+    IStorageFileStatics2_Vtbl,
+    0x5c76a781_212e_4af9_8f04_740cae108974
+);
+impl windows_core::RuntimeType for IStorageFileStatics2 {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IStorageFileStatics2 {
+    const NAME: &'static str = "Windows.Storage.IStorageFileStatics2";
+}
+pub trait IStorageFileStatics2_Impl: windows_core::IUnknownImpl {}
+impl IStorageFileStatics2_Vtbl {
+    pub const fn new<Identity: IStorageFileStatics2_Impl, const OFFSET: isize>() -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageFileStatics2, OFFSET>(
+            ),
+            GetFileFromPathForUserAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageFileStatics2 as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageFileStatics2_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    GetFileFromPathForUserAsync: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageItem,
+    IStorageItem_Vtbl,
+    0x4207a996_ca2f_42f7_bde8_8b10457a7f30
+);
+impl windows_core::RuntimeType for IStorageItem {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageItem,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IStorageItem {
+    pub fn RenameAsyncOverloadDefaultOptions(
+        &self,
+        desiredname: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncAction> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RenameAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(desiredname),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn DeleteAsyncOverloadDefaultOptions(&self) -> windows_core::Result<IAsyncAction> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DeleteAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn Name(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Name)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Path(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Path)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageItem {
+    const NAME: &'static str = "Windows.Storage.IStorageItem";
+}
+pub trait IStorageItem_Impl: windows_core::IUnknownImpl {
+    fn RenameAsyncOverloadDefaultOptions(
+        &self,
+        desiredName: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncAction>;
+    fn DeleteAsyncOverloadDefaultOptions(&self) -> windows_core::Result<IAsyncAction>;
+    fn Name(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Path(&self) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl IStorageItem_Vtbl {
+    pub const fn new<Identity: IStorageItem_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn RenameAsyncOverloadDefaultOptions<
+            Identity: IStorageItem_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            desiredname: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItem_Impl::RenameAsyncOverloadDefaultOptions(
+                    this,
+                    core::mem::transmute(&desiredname),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn DeleteAsyncOverloadDefaultOptions<
+            Identity: IStorageItem_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItem_Impl::DeleteAsyncOverloadDefaultOptions(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Name<Identity: IStorageItem_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItem_Impl::Name(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Path<Identity: IStorageItem_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItem_Impl::Path(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageItem, OFFSET>(),
+            RenameAsyncOverloadDefaultOptions: RenameAsyncOverloadDefaultOptions::<Identity, OFFSET>,
+            RenameAsync: 0,
+            DeleteAsyncOverloadDefaultOptions: DeleteAsyncOverloadDefaultOptions::<Identity, OFFSET>,
+            DeleteAsync: 0,
+            GetBasicPropertiesAsync: 0,
+            Name: Name::<Identity, OFFSET>,
+            Path: Path::<Identity, OFFSET>,
+            Attributes: 0,
+            DateCreated: 0,
+            IsOfType: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageItem as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageItem_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub RenameAsyncOverloadDefaultOptions: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    RenameAsync: usize,
+    pub DeleteAsyncOverloadDefaultOptions: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    DeleteAsync: usize,
+    GetBasicPropertiesAsync: usize,
+    pub Name: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Path: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    Attributes: usize,
+    DateCreated: usize,
+    IsOfType: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageItem2,
+    IStorageItem2_Vtbl,
+    0x53f926d2_083c_4283_b45b_81c007237e44
+);
+impl windows_core::RuntimeType for IStorageItem2 {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageItem2,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(IStorageItem2, IStorageItem);
+impl IStorageItem2 {
+    pub fn IsEqual<P0>(&self, item: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<IStorageItem>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).IsEqual)(
+                windows_core::Interface::as_raw(this),
+                item.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn RenameAsyncOverloadDefaultOptions(
+        &self,
+        desiredname: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RenameAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(desiredname),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn DeleteAsyncOverloadDefaultOptions(&self) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DeleteAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn Name(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Name)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Path(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Path)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageItem2 {
+    const NAME: &'static str = "Windows.Storage.IStorageItem2";
+}
+pub trait IStorageItem2_Impl: IStorageItem_Impl {
+    fn IsEqual(&self, item: windows_core::Ref<IStorageItem>) -> windows_core::Result<bool>;
+}
+impl IStorageItem2_Vtbl {
+    pub const fn new<Identity: IStorageItem2_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn IsEqual<Identity: IStorageItem2_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            item: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItem2_Impl::IsEqual(this, core::mem::transmute_copy(&item)) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageItem2, OFFSET>(),
+            GetParentAsync: 0,
+            IsEqual: IsEqual::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageItem2 as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageItem2_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    GetParentAsync: usize,
+    pub IsEqual: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut bool,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IStorageItemProperties,
+    IStorageItemProperties_Vtbl,
+    0x86664478_8029_46fe_a789_1c2f3e2ffb5c
+);
+impl windows_core::RuntimeType for IStorageItemProperties {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageItemProperties,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IStorageItemProperties {
+    pub fn DisplayName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn FolderRelativeId(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FolderRelativeId)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageItemProperties {
+    const NAME: &'static str = "Windows.Storage.IStorageItemProperties";
+}
+pub trait IStorageItemProperties_Impl: windows_core::IUnknownImpl {
+    fn DisplayName(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn DisplayType(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn FolderRelativeId(&self) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl IStorageItemProperties_Vtbl {
+    pub const fn new<Identity: IStorageItemProperties_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn DisplayName<
+            Identity: IStorageItemProperties_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItemProperties_Impl::DisplayName(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn DisplayType<
+            Identity: IStorageItemProperties_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItemProperties_Impl::DisplayType(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn FolderRelativeId<
+            Identity: IStorageItemProperties_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStorageItemProperties_Impl::FolderRelativeId(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageItemProperties, OFFSET>(
+            ),
+            GetThumbnailAsyncOverloadDefaultSizeDefaultOptions: 0,
+            GetThumbnailAsyncOverloadDefaultOptions: 0,
+            GetThumbnailAsync: 0,
+            DisplayName: DisplayName::<Identity, OFFSET>,
+            DisplayType: DisplayType::<Identity, OFFSET>,
+            FolderRelativeId: FolderRelativeId::<Identity, OFFSET>,
+            Properties: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageItemProperties as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageItemProperties_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    GetThumbnailAsyncOverloadDefaultSizeDefaultOptions: usize,
+    GetThumbnailAsyncOverloadDefaultOptions: usize,
+    GetThumbnailAsync: usize,
+    pub DisplayName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub DisplayType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FolderRelativeId: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    Properties: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageItemProperties2,
+    IStorageItemProperties2_Vtbl,
+    0x8e86a951_04b9_4bd2_929d_fef3f71621d0
+);
+impl windows_core::RuntimeType for IStorageItemProperties2 {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageItemProperties2,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(IStorageItemProperties2, IStorageItemProperties);
+impl IStorageItemProperties2 {
+    pub fn DisplayName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn FolderRelativeId(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FolderRelativeId)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageItemProperties2 {
+    const NAME: &'static str = "Windows.Storage.IStorageItemProperties2";
+}
+pub trait IStorageItemProperties2_Impl: IStorageItemProperties_Impl {}
+impl IStorageItemProperties2_Vtbl {
+    pub const fn new<Identity: IStorageItemProperties2_Impl, const OFFSET: isize>() -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStorageItemProperties2, OFFSET>(
+            ),
+            GetScaledImageAsThumbnailAsyncOverloadDefaultSizeDefaultOptions: 0,
+            GetScaledImageAsThumbnailAsyncOverloadDefaultOptions: 0,
+            GetScaledImageAsThumbnailAsync: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageItemProperties2 as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageItemProperties2_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    GetScaledImageAsThumbnailAsyncOverloadDefaultSizeDefaultOptions: usize,
+    GetScaledImageAsThumbnailAsyncOverloadDefaultOptions: usize,
+    GetScaledImageAsThumbnailAsync: usize,
+}
+windows_core::imp::define_interface!(
+    IStorageItemPropertiesWithProvider,
+    IStorageItemPropertiesWithProvider_Vtbl,
+    0x861bf39b_6368_4dee_b40e_74684a5ce714
+);
+impl windows_core::RuntimeType for IStorageItemPropertiesWithProvider {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStorageItemPropertiesWithProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(IStorageItemPropertiesWithProvider, IStorageItemProperties);
+impl IStorageItemPropertiesWithProvider {
+    pub fn DisplayName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn FolderRelativeId(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FolderRelativeId)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStorageItemPropertiesWithProvider {
+    const NAME: &'static str = "Windows.Storage.IStorageItemPropertiesWithProvider";
+}
+pub trait IStorageItemPropertiesWithProvider_Impl: IStorageItemProperties_Impl {}
+impl IStorageItemPropertiesWithProvider_Vtbl {
+    pub const fn new<Identity: IStorageItemPropertiesWithProvider_Impl, const OFFSET: isize>(
+    ) -> Self {
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                IStorageItemPropertiesWithProvider,
+                OFFSET,
+            >(),
+            Provider: 0,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStorageItemPropertiesWithProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStorageItemPropertiesWithProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    Provider: usize,
+}
+windows_core::imp::define_interface!(
+    IStringable,
+    IStringable_Vtbl,
+    0x96369f54_8eb6_48f0_abce_c1b211e627c3
+);
+impl windows_core::RuntimeType for IStringable {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+windows_core::imp::interface_hierarchy!(
+    IStringable,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IStringable {
+    pub fn ToString(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ToString)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IStringable {
+    const NAME: &'static str = "Windows.Foundation.IStringable";
+}
+pub trait IStringable_Impl: windows_core::IUnknownImpl {
+    fn ToString(&self) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl IStringable_Vtbl {
+    pub const fn new<Identity: IStringable_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn ToString<Identity: IStringable_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IStringable_Impl::ToString(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IStringable, OFFSET>(),
+            ToString: ToString::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IStringable as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IStringable_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ToString: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IUriEscapeStatics,
+    IUriEscapeStatics_Vtbl,
+    0xc1d432ba_c824_4452_a7fd_512bc3bbe9a1
+);
+impl windows_core::RuntimeType for IUriEscapeStatics {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IUriEscapeStatics {
+    const NAME: &'static str = "Windows.Foundation.IUriEscapeStatics";
+}
+pub trait IUriEscapeStatics_Impl: windows_core::IUnknownImpl {
+    fn UnescapeComponent(
+        &self,
+        toUnescape: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_core::HSTRING>;
+    fn EscapeComponent(
+        &self,
+        toEscape: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl IUriEscapeStatics_Vtbl {
+    pub const fn new<Identity: IUriEscapeStatics_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn UnescapeComponent<
+            Identity: IUriEscapeStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            tounescape: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriEscapeStatics_Impl::UnescapeComponent(
+                    this,
+                    core::mem::transmute(&tounescape),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn EscapeComponent<
+            Identity: IUriEscapeStatics_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            toescape: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriEscapeStatics_Impl::EscapeComponent(this, core::mem::transmute(&toescape))
+                {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IUriEscapeStatics, OFFSET>(),
+            UnescapeComponent: UnescapeComponent::<Identity, OFFSET>,
+            EscapeComponent: EscapeComponent::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IUriEscapeStatics as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IUriEscapeStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub UnescapeComponent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub EscapeComponent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IUriRuntimeClass,
+    IUriRuntimeClass_Vtbl,
+    0x9e365e57_48b2_4160_956f_c7385120bbfc
+);
+impl windows_core::RuntimeType for IUriRuntimeClass {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IUriRuntimeClass {
+    const NAME: &'static str = "Windows.Foundation.IUriRuntimeClass";
+}
+pub trait IUriRuntimeClass_Impl: windows_core::IUnknownImpl {
+    fn AbsoluteUri(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn DisplayUri(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Domain(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Extension(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Fragment(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Host(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Password(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Path(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Query(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn RawUri(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn SchemeName(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn UserName(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn Port(&self) -> windows_core::Result<i32>;
+    fn Suspicious(&self) -> windows_core::Result<bool>;
+    fn Equals(&self, pUri: windows_core::Ref<Uri>) -> windows_core::Result<bool>;
+    fn CombineUri(&self, relativeUri: &windows_core::HSTRING) -> windows_core::Result<Uri>;
+}
+impl IUriRuntimeClass_Vtbl {
+    pub const fn new<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn AbsoluteUri<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::AbsoluteUri(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn DisplayUri<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::DisplayUri(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Domain<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Domain(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Extension<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Extension(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Fragment<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Fragment(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Host<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Host(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Password<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Password(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Path<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Path(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Query<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Query(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn RawUri<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::RawUri(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn SchemeName<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::SchemeName(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn UserName<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::UserName(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Port<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Port(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Suspicious<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Suspicious(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn Equals<Identity: IUriRuntimeClass_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            puri: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::Equals(this, core::mem::transmute_copy(&puri)) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn CombineUri<
+            Identity: IUriRuntimeClass_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            relativeuri: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClass_Impl::CombineUri(this, core::mem::transmute(&relativeuri)) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IUriRuntimeClass, OFFSET>(),
+            AbsoluteUri: AbsoluteUri::<Identity, OFFSET>,
+            DisplayUri: DisplayUri::<Identity, OFFSET>,
+            Domain: Domain::<Identity, OFFSET>,
+            Extension: Extension::<Identity, OFFSET>,
+            Fragment: Fragment::<Identity, OFFSET>,
+            Host: Host::<Identity, OFFSET>,
+            Password: Password::<Identity, OFFSET>,
+            Path: Path::<Identity, OFFSET>,
+            Query: Query::<Identity, OFFSET>,
+            QueryParsed: 0,
+            RawUri: RawUri::<Identity, OFFSET>,
+            SchemeName: SchemeName::<Identity, OFFSET>,
+            UserName: UserName::<Identity, OFFSET>,
+            Port: Port::<Identity, OFFSET>,
+            Suspicious: Suspicious::<Identity, OFFSET>,
+            Equals: Equals::<Identity, OFFSET>,
+            CombineUri: CombineUri::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IUriRuntimeClass as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IUriRuntimeClass_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub AbsoluteUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub DisplayUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Domain: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Extension: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Fragment: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Host: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Password: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Path: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Query: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    QueryParsed: usize,
+    pub RawUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SchemeName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub UserName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Port: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub Suspicious:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub Equals: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut bool,
+    ) -> windows_core::HRESULT,
+    pub CombineUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IUriRuntimeClassFactory,
+    IUriRuntimeClassFactory_Vtbl,
+    0x44a9796f_723e_4fdf_a218_033e75b0c084
+);
+impl windows_core::RuntimeType for IUriRuntimeClassFactory {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IUriRuntimeClassFactory {
+    const NAME: &'static str = "Windows.Foundation.IUriRuntimeClassFactory";
+}
+pub trait IUriRuntimeClassFactory_Impl: windows_core::IUnknownImpl {
+    fn CreateUri(&self, uri: &windows_core::HSTRING) -> windows_core::Result<Uri>;
+    fn CreateWithRelativeUri(
+        &self,
+        baseUri: &windows_core::HSTRING,
+        relativeUri: &windows_core::HSTRING,
+    ) -> windows_core::Result<Uri>;
+}
+impl IUriRuntimeClassFactory_Vtbl {
+    pub const fn new<Identity: IUriRuntimeClassFactory_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn CreateUri<
+            Identity: IUriRuntimeClassFactory_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            uri: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClassFactory_Impl::CreateUri(this, core::mem::transmute(&uri)) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn CreateWithRelativeUri<
+            Identity: IUriRuntimeClassFactory_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            baseuri: *mut core::ffi::c_void,
+            relativeuri: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClassFactory_Impl::CreateWithRelativeUri(
+                    this,
+                    core::mem::transmute(&baseuri),
+                    core::mem::transmute(&relativeuri),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, IUriRuntimeClassFactory, OFFSET>(
+            ),
+            CreateUri: CreateUri::<Identity, OFFSET>,
+            CreateWithRelativeUri: CreateWithRelativeUri::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IUriRuntimeClassFactory as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IUriRuntimeClassFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub CreateWithRelativeUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IUriRuntimeClassWithAbsoluteCanonicalUri,
+    IUriRuntimeClassWithAbsoluteCanonicalUri_Vtbl,
+    0x758d9661_221c_480f_a339_50656673f46f
+);
+impl windows_core::RuntimeType for IUriRuntimeClassWithAbsoluteCanonicalUri {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+impl windows_core::RuntimeName for IUriRuntimeClassWithAbsoluteCanonicalUri {
+    const NAME: &'static str = "Windows.Foundation.IUriRuntimeClassWithAbsoluteCanonicalUri";
+}
+pub trait IUriRuntimeClassWithAbsoluteCanonicalUri_Impl: windows_core::IUnknownImpl {
+    fn AbsoluteCanonicalUri(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn DisplayIri(&self) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl IUriRuntimeClassWithAbsoluteCanonicalUri_Vtbl {
+    pub const fn new<
+        Identity: IUriRuntimeClassWithAbsoluteCanonicalUri_Impl,
+        const OFFSET: isize,
+    >() -> Self {
+        unsafe extern "system" fn AbsoluteCanonicalUri<
+            Identity: IUriRuntimeClassWithAbsoluteCanonicalUri_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClassWithAbsoluteCanonicalUri_Impl::AbsoluteCanonicalUri(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        unsafe extern "system" fn DisplayIri<
+            Identity: IUriRuntimeClassWithAbsoluteCanonicalUri_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IUriRuntimeClassWithAbsoluteCanonicalUri_Impl::DisplayIri(this) {
+                    Ok(ok__) => {
+                        result__.write(core::mem::transmute_copy(&ok__));
+                        core::mem::forget(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<
+                Identity,
+                IUriRuntimeClassWithAbsoluteCanonicalUri,
+                OFFSET,
+            >(),
+            AbsoluteCanonicalUri: AbsoluteCanonicalUri::<Identity, OFFSET>,
+            DisplayIri: DisplayIri::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IUriRuntimeClassWithAbsoluteCanonicalUri as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+#[doc(hidden)]
+pub struct IUriRuntimeClassWithAbsoluteCanonicalUri_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub AbsoluteCanonicalUri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub DisplayIri: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LAYERED_WINDOW_ATTRIBUTES_FLAGS(pub u32);
@@ -10564,6 +15243,63 @@ pub type LPTHREAD_START_ROUTINE =
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct LRESULT(pub isize);
 pub const LWA_ALPHA: LAYERED_WINDOW_ATTRIBUTES_FLAGS = LAYERED_WINDOW_ATTRIBUTES_FLAGS(2u32);
+pub struct LockScreen;
+impl LockScreen {
+    pub fn TryRemoveImageFeed() -> windows_core::Result<bool> {
+        Self::ILockScreenImageFeedStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).TryRemoveImageFeed)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        })
+    }
+    pub fn OriginalImageFile() -> windows_core::Result<Uri> {
+        Self::ILockScreenStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).OriginalImageFile)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn SetImageFileAsync<P0>(value: P0) -> windows_core::Result<IAsyncAction>
+    where
+        P0: windows_core::Param<IStorageFile>,
+    {
+        Self::ILockScreenStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).SetImageFileAsync)(
+                windows_core::Interface::as_raw(this),
+                value.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    fn ILockScreenImageFeedStatics<
+        R,
+        F: FnOnce(&ILockScreenImageFeedStatics) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<LockScreen, ILockScreenImageFeedStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+    fn ILockScreenStatics<R, F: FnOnce(&ILockScreenStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<LockScreen, ILockScreenStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeName for LockScreen {
+    const NAME: &'static str = "Windows.System.UserProfile.LockScreen";
+}
 pub const MB_ICONWARNING: MESSAGEBOX_STYLE = MESSAGEBOX_STYLE(48u32);
 pub const MB_OK: MESSAGEBOX_STYLE = MESSAGEBOX_STYLE(0u32);
 pub const MB_SETFOREGROUND: MESSAGEBOX_STYLE = MESSAGEBOX_STYLE(65536u32);
@@ -10650,7 +15386,11 @@ pub struct MFARGB {
     pub rgbRed: u8,
     pub rgbAlpha: u8,
 }
+pub const MFMediaType_Video: windows_core::GUID =
+    windows_core::GUID::from_u128(0x73646976_0000_0010_8000_00aa00389b71);
 pub const MFSTARTUP_LITE: u32 = 1u32;
+pub const MFVideoFormat_RGB32: windows_core::GUID =
+    windows_core::GUID::from_u128(0x00000016_0000_0010_8000_00aa00389b71);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MFVideoNormalizedRect {
@@ -10680,8 +15420,63 @@ pub const MF_MEDIA_ENGINE_FORCEMUTE: MF_MEDIA_ENGINE_CREATEFLAGS =
     MF_MEDIA_ENGINE_CREATEFLAGS(4i32);
 pub const MF_MEDIA_ENGINE_PLAYBACK_HWND: windows_core::GUID =
     windows_core::GUID::from_u128(0xd988879b_67c9_4d92_baa7_6eadd446039d);
+pub const MF_MT_DEFAULT_STRIDE: windows_core::GUID =
+    windows_core::GUID::from_u128(0x644b4e48_1e02_4516_b0eb_c01ca9d49ac6);
+pub const MF_MT_FRAME_SIZE: windows_core::GUID =
+    windows_core::GUID::from_u128(0x1652c33d_d6b2_4012_b834_72030849a37d);
+pub const MF_MT_MAJOR_TYPE: windows_core::GUID =
+    windows_core::GUID::from_u128(0x48eba18e_f8c9_4687_bf11_0a74c9f96a8f);
+pub const MF_MT_MINIMUM_DISPLAY_APERTURE: windows_core::GUID =
+    windows_core::GUID::from_u128(0xd7388766_18fe_48c6_a177_ee894867c8c4);
+pub const MF_MT_SUBTYPE: windows_core::GUID =
+    windows_core::GUID::from_u128(0xf7e34c9a_42e8_4714_b74b_cb29d72c35e5);
 pub const MF_POPUP: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(16u32);
 pub const MF_SEPARATOR: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(2048u32);
+pub const MF_SOURCE_READERF_ENDOFSTREAM: MF_SOURCE_READER_FLAG = MF_SOURCE_READER_FLAG(2i32);
+pub const MF_SOURCE_READERF_ERROR: MF_SOURCE_READER_FLAG = MF_SOURCE_READER_FLAG(1i32);
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MF_SOURCE_READER_CONSTANTS(pub i32);
+pub const MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING: windows_core::GUID =
+    windows_core::GUID::from_u128(0xfb394f3d_ccf1_42ee_bbb3_f9b845d5681d);
+pub const MF_SOURCE_READER_FIRST_VIDEO_STREAM: MF_SOURCE_READER_CONSTANTS =
+    MF_SOURCE_READER_CONSTANTS(-4i32);
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MF_SOURCE_READER_FLAG(pub i32);
+impl MF_SOURCE_READER_FLAG {
+    pub const fn contains(&self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+impl core::ops::BitOr for MF_SOURCE_READER_FLAG {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+impl core::ops::BitAnd for MF_SOURCE_READER_FLAG {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+impl core::ops::BitOrAssign for MF_SOURCE_READER_FLAG {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0.bitor_assign(other.0)
+    }
+}
+impl core::ops::BitAndAssign for MF_SOURCE_READER_FLAG {
+    fn bitand_assign(&mut self, other: Self) {
+        self.0.bitand_assign(other.0)
+    }
+}
+impl core::ops::Not for MF_SOURCE_READER_FLAG {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(self.0.not())
+    }
+}
 pub const MF_STRING: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(0u32);
 pub const MF_VERSION: u32 = 131184u32;
 pub type MONITORENUMPROC = Option<
@@ -11437,6 +16232,285 @@ pub struct SYSTEM_POWER_STATUS {
     pub BatteryFullLifeTime: u32,
 }
 #[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StorageFile(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    StorageFile,
+    windows_core::IUnknown,
+    windows_core::IInspectable,
+    IStorageFile
+);
+windows_core::imp::required_hierarchy!(
+    StorageFile,
+    IInputStreamReference,
+    IRandomAccessStreamReference,
+    IStorageFile2,
+    IStorageFilePropertiesWithAvailability,
+    IStorageItem,
+    IStorageItem2,
+    IStorageItemProperties,
+    IStorageItemProperties2,
+    IStorageItemPropertiesWithProvider
+);
+impl StorageFile {
+    pub fn FileType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FileType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn ContentType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ContentType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn CopyAndReplaceAsync<P0>(&self, filetoreplace: P0) -> windows_core::Result<IAsyncAction>
+    where
+        P0: windows_core::Param<IStorageFile>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CopyAndReplaceAsync)(
+                windows_core::Interface::as_raw(this),
+                filetoreplace.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn MoveAndReplaceAsync<P0>(&self, filetoreplace: P0) -> windows_core::Result<IAsyncAction>
+    where
+        P0: windows_core::Param<IStorageFile>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).MoveAndReplaceAsync)(
+                windows_core::Interface::as_raw(this),
+                filetoreplace.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn IsAvailable(&self) -> windows_core::Result<bool> {
+        let this = &windows_core::Interface::cast::<IStorageFilePropertiesWithAvailability>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).IsAvailable)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn GetFileFromPathAsync(
+        path: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>> {
+        Self::IStorageFileStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetFileFromPathAsync)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(path),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn GetFileFromApplicationUriAsync<P0>(
+        uri: P0,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>
+    where
+        P0: windows_core::Param<Uri>,
+    {
+        Self::IStorageFileStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetFileFromApplicationUriAsync)(
+                windows_core::Interface::as_raw(this),
+                uri.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn CreateStreamedFileFromUriAsync<P1, P2>(
+        displaynamewithextension: &windows_core::HSTRING,
+        uri: P1,
+        thumbnail: P2,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>
+    where
+        P1: windows_core::Param<Uri>,
+        P2: windows_core::Param<IRandomAccessStreamReference>,
+    {
+        Self::IStorageFileStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateStreamedFileFromUriAsync)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(displaynamewithextension),
+                uri.param().abi(),
+                thumbnail.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn ReplaceWithStreamedFileFromUriAsync<P0, P1, P2>(
+        filetoreplace: P0,
+        uri: P1,
+        thumbnail: P2,
+    ) -> windows_core::Result<IAsyncOperation<StorageFile>>
+    where
+        P0: windows_core::Param<IStorageFile>,
+        P1: windows_core::Param<Uri>,
+        P2: windows_core::Param<IRandomAccessStreamReference>,
+    {
+        Self::IStorageFileStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ReplaceWithStreamedFileFromUriAsync)(
+                windows_core::Interface::as_raw(this),
+                filetoreplace.param().abi(),
+                uri.param().abi(),
+                thumbnail.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn RenameAsyncOverloadDefaultOptions(
+        &self,
+        desiredname: &windows_core::HSTRING,
+    ) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RenameAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(desiredname),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn DeleteAsyncOverloadDefaultOptions(&self) -> windows_core::Result<IAsyncAction> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DeleteAsyncOverloadDefaultOptions)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn Name(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Name)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Path(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItem>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Path)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn IsEqual<P0>(&self, item: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<IStorageItem>,
+    {
+        let this = &windows_core::Interface::cast::<IStorageItem2>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).IsEqual)(
+                windows_core::Interface::as_raw(this),
+                item.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn DisplayName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayType(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayType)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn FolderRelativeId(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStorageItemProperties>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FolderRelativeId)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    fn IStorageFileStatics<R, F: FnOnce(&IStorageFileStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<StorageFile, IStorageFileStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+    fn IStorageFileStatics2<R, F: FnOnce(&IStorageFileStatics2) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<StorageFile, IStorageFileStatics2> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for StorageFile {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IStorageFile>();
+}
+unsafe impl windows_core::Interface for StorageFile {
+    type Vtable = <IStorageFile as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IStorageFile as windows_core::Interface>::IID;
+}
+impl windows_core::RuntimeName for StorageFile {
+    const NAME: &'static str = "Windows.Storage.StorageFile";
+}
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct THREAD_CREATION_FLAGS(pub u32);
 impl THREAD_CREATION_FLAGS {
@@ -11513,6 +16587,311 @@ impl core::ops::Not for TRACK_POPUP_MENU_FLAGS {
         Self(self.0.not())
     }
 }
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Uri(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(Uri, windows_core::IUnknown, windows_core::IInspectable);
+windows_core::imp::required_hierarchy!(Uri, IStringable);
+impl Uri {
+    pub fn ToString(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = &windows_core::Interface::cast::<IStringable>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).ToString)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn UnescapeComponent(
+        tounescape: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_core::HSTRING> {
+        Self::IUriEscapeStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).UnescapeComponent)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(tounescape),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        })
+    }
+    pub fn EscapeComponent(
+        toescape: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_core::HSTRING> {
+        Self::IUriEscapeStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).EscapeComponent)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(toescape),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        })
+    }
+    pub fn AbsoluteUri(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).AbsoluteUri)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayUri(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayUri)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Domain(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Domain)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Extension(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Extension)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Fragment(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Fragment)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Host(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Host)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Password(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Password)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Path(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Path)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Query(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Query)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn RawUri(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RawUri)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn SchemeName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).SchemeName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn UserName(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).UserName)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn Port(&self) -> windows_core::Result<i32> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Port)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Suspicious(&self) -> windows_core::Result<bool> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Suspicious)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Equals<P0>(&self, puri: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<Uri>,
+    {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).Equals)(
+                windows_core::Interface::as_raw(this),
+                puri.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn CombineUri(&self, relativeuri: &windows_core::HSTRING) -> windows_core::Result<Uri> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CombineUri)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(relativeuri),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn CreateUri(uri: &windows_core::HSTRING) -> windows_core::Result<Uri> {
+        Self::IUriRuntimeClassFactory(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateUri)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(uri),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn CreateWithRelativeUri(
+        baseuri: &windows_core::HSTRING,
+        relativeuri: &windows_core::HSTRING,
+    ) -> windows_core::Result<Uri> {
+        Self::IUriRuntimeClassFactory(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateWithRelativeUri)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(baseuri),
+                core::mem::transmute_copy(relativeuri),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        })
+    }
+    pub fn AbsoluteCanonicalUri(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this =
+            &windows_core::Interface::cast::<IUriRuntimeClassWithAbsoluteCanonicalUri>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).AbsoluteCanonicalUri)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub fn DisplayIri(&self) -> windows_core::Result<windows_core::HSTRING> {
+        let this =
+            &windows_core::Interface::cast::<IUriRuntimeClassWithAbsoluteCanonicalUri>(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).DisplayIri)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    fn IUriEscapeStatics<R, F: FnOnce(&IUriEscapeStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<Uri, IUriEscapeStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+    fn IUriRuntimeClassFactory<
+        R,
+        F: FnOnce(&IUriRuntimeClassFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<Uri, IUriRuntimeClassFactory> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for Uri {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IUriRuntimeClass>();
+}
+unsafe impl windows_core::Interface for Uri {
+    type Vtable = <IUriRuntimeClass as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IUriRuntimeClass as windows_core::Interface>::IID;
+}
+impl windows_core::RuntimeName for Uri {
+    const NAME: &'static str = "Windows.Foundation.Uri";
+}
+unsafe impl Send for Uri {}
+unsafe impl Sync for Uri {}
 #[must_use]
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -4,6 +4,7 @@
 //!         placed between the wallpaper and the desktop icons.
 //! Static: handed to the system wallpaper, so it costs nothing while displayed.
 //! Built-in: drawn by the GPU a few times a second in the same kind of window, over a matching still image.
+//! Lock screen: if asked, shows the same picture, or a frame of the video. Windows allows no motion there.
 extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
@@ -15,7 +16,7 @@ use core::ptr::{addr_of, addr_of_mut, null_mut};
 
 use crate::art;
 use crate::bindings::*;
-use windows_core::{implement, w, Interface, BOOL, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
+use windows_core::{implement, w, Interface, BOOL, BSTR, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
 
 // ---- minimal runtime -------------------------------------------------------
 
@@ -116,6 +117,7 @@ struct State {
     awake: bool,   // something is moving
     drawing: bool, // a still image is being drawn on another thread
     redraw: bool,  // and another one is needed after it
+    lock_asked: bool, // the user just switched the lock screen on or off, so report problems
     path: Vec<u16>, // NUL-terminated; empty when no live wallpaper is set
     generation: usize,
     paused: bool,
@@ -138,6 +140,7 @@ static STATE: Global = Global(UnsafeCell::new(State {
     awake: false,
     drawing: false,
     redraw: false,
+    lock_asked: false,
     path: Vec::new(),
     generation: 0,
     paused: false,
@@ -185,6 +188,11 @@ unsafe fn reg_string(key: PCWSTR, name: PCWSTR) -> Vec<u16> {
 
 unsafe fn reg_set_string(key: PCWSTR, name: PCWSTR, v: &[u16]) {
     let _ = RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2);
+}
+
+unsafe fn reg_set_flag(name: PCWSTR, on: bool) {
+    let v = on as u32;
+    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, name, REG_DWORD.0, Some(addr_of!(v) as _), 4);
 }
 
 unsafe fn is_autostart() -> bool {
@@ -289,8 +297,8 @@ unsafe fn set_system_wallpaper(path: &mut [u16]) -> bool {
     SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(path.as_mut_ptr() as _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).is_ok()
 }
 
-/// Returns the image file for a scene, drawing it the first time. Only the current scene stays on disk.
-unsafe fn art_file(scene: &art::Scene, dark: bool, w: usize, h: usize) -> Option<Vec<u16>> {
+/// Wisp's own folder, without a NUL.
+unsafe fn data_dir() -> Option<Vec<u16>> {
     let mut dir = alloc::vec![0u16; 1024];
     let n = ExpandEnvironmentStringsW(w!("%LOCALAPPDATA%\\Wisp"), Some(&mut dir)) as usize;
     if n == 0 || n > dir.len() {
@@ -299,31 +307,45 @@ unsafe fn art_file(scene: &art::Scene, dark: bool, w: usize, h: usize) -> Option
     dir.truncate(n);
     let _ = CreateDirectoryW(PCWSTR(dir.as_ptr()), None);
     dir.pop();
-    let join = |name: &str| -> Vec<u16> { dir.iter().copied().chain(wide(&format!("\\{name}"))).collect() };
-    let prefix = format!("{}-v{}-{w}x{h}-", scene.name, art::VERSION);
-    let file = join(&format!("{prefix}{}.bmp", if dark { "dark" } else { "light" }));
-    if GetFileAttributesW(PCWSTR(file.as_ptr())) != u32::MAX {
+    Some(dir)
+}
+
+fn join(dir: &[u16], name: &str) -> Vec<u16> {
+    dir.iter().copied().chain(wide(&format!("\\{name}"))).collect()
+}
+
+/// `path` is NUL-terminated.
+unsafe fn exists(path: &[u16]) -> bool {
+    GetFileAttributesW(PCWSTR(path.as_ptr())) != u32::MAX
+}
+
+/// Returns the picture `prefix` + `suffix`, having `make` write it if it is missing.
+/// Pictures with another prefix are then removed, so only the current choice stays on disk.
+unsafe fn picture(prefix: &str, suffix: &str, make: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> bool) -> Option<Vec<u16>> {
+    let dir = data_dir()?;
+    let file = join(&dir, &format!("{prefix}{suffix}"));
+    if exists(&file) {
         return Some(file);
     }
-    let part = join("drawing.part");
+    let part = join(&dir, "drawing.part");
     let out = CreateFileW(PCWSTR(part.as_ptr()), GENERIC_WRITE.0, FILE_SHARE_NONE, None, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, None).ok()?;
-    let drawn = art::draw(scene, dark, 0.0, w, h, &mut |row| {
+    let made = make(&mut |row| {
         let mut written = 0u32;
         WriteFile(out, Some(row), Some(&mut written), None).is_ok() && written as usize == row.len()
     });
     let _ = CloseHandle(out);
-    if !drawn || MoveFileExW(PCWSTR(part.as_ptr()), PCWSTR(file.as_ptr()), MOVEFILE_REPLACE_EXISTING).is_err() {
+    if !made || MoveFileExW(PCWSTR(part.as_ptr()), PCWSTR(file.as_ptr()), MOVEFILE_REPLACE_EXISTING).is_err() {
         return None;
     }
-    // Remove earlier drawings, and only those.
-    for old in &art::SCENES {
+    // Remove earlier pictures, and only those.
+    for pattern in art::SCENES.iter().map(|s| format!("{}-v*.bmp", s.name)).chain(Some(String::from("video-*.bmp"))) {
         let mut found: WIN32_FIND_DATAW = zeroed();
-        let Ok(search) = FindFirstFileW(PCWSTR(join(&format!("{}-v*.bmp", old.name)).as_ptr()), &mut found) else { continue };
+        let Ok(search) = FindFirstFileW(PCWSTR(join(&dir, &pattern).as_ptr()), &mut found) else { continue };
         loop {
             let n = found.cFileName.iter().position(|&c| c == 0).unwrap_or(0);
             let name = String::from_utf16_lossy(&found.cFileName[..n]);
-            if !name.starts_with(&prefix) {
-                let _ = DeleteFileW(PCWSTR(join(&name).as_ptr()));
+            if !name.starts_with(prefix) {
+                let _ = DeleteFileW(PCWSTR(join(&dir, &name).as_ptr()));
             }
             if FindNextFileW(search, &mut found).is_err() {
                 break;
@@ -334,6 +356,12 @@ unsafe fn art_file(scene: &art::Scene, dark: bool, w: usize, h: usize) -> Option
     Some(file)
 }
 
+/// Returns the image file for a scene, drawing it the first time.
+unsafe fn art_file(scene: &art::Scene, dark: bool, w: usize, h: usize) -> Option<Vec<u16>> {
+    let prefix = format!("{}-v{}-{w}x{h}-", scene.name, art::VERSION);
+    picture(&prefix, if dark { "dark.bmp" } else { "light.bmp" }, |out| art::draw(scene, dark, 0.0, w, h, out))
+}
+
 /// Pixels of the largest monitor.
 unsafe fn still_size() -> Option<(usize, usize)> {
     let mut monitors: Vec<(HMONITOR, RECT)> = Vec::new();
@@ -342,14 +370,19 @@ unsafe fn still_size() -> Option<(usize, usize)> {
 }
 
 unsafe extern "system" fn draw_still(main: *mut c_void) -> u32 {
-    if let (Some(scene), Some((w, h))) = (current_art(), still_size()) {
-        art_file(scene, is_dark(), w, h);
-    }
-    let _ = PostMessageW(Some(HWND(main)), WM_STILL, WPARAM(0), LPARAM(0));
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let still = match (current_art(), still_size()) {
+        (Some(scene), Some((w, h))) => art_file(scene, is_dark(), w, h),
+        _ => None,
+    };
+    let result = update_lock(still);
+    CoUninitialize();
+    let _ = PostMessageW(Some(HWND(main)), WM_STILL, WPARAM(result as usize), LPARAM(0));
     0
 }
 
-/// Draws the still image if needed, on another thread because it takes a moment; WM_STILL shows it.
+/// Draws the still image if needed and updates the lock screen, on another thread because it takes a
+/// moment; WM_STILL then shows the image. Call it whenever the choice of wallpaper changes.
 unsafe fn update_still() {
     let s = st();
     if s.drawing {
@@ -364,17 +397,212 @@ unsafe fn update_still() {
 }
 
 /// Puts up the still image of the chosen wallpaper.
-unsafe fn show_still() {
+unsafe fn show_still(lock: Lock) {
     st().drawing = false;
     if st().redraw {
         return update_still(); // the choice or the theme changed meanwhile
     }
-    let (Some(scene), Some((w, h))) = (current_art(), still_size()) else { return };
-    if let Some(mut file) = art_file(scene, is_dark(), w, h) {
-        if system_wallpaper() != file {
-            set_system_wallpaper(&mut file);
+    if let (Some(scene), Some((w, h))) = (current_art(), still_size()) {
+        if let Some(mut file) = art_file(scene, is_dark(), w, h) {
+            if system_wallpaper() != file {
+                set_system_wallpaper(&mut file);
+            }
         }
     }
+    if core::mem::take(&mut st().lock_asked) {
+        match lock {
+            Lock::Done => {}
+            Lock::Failed if reg_flag(w!("Lock")) => {
+                reg_set_flag(w!("Lock"), false);
+                alert(w!("Windows did not accept the lock screen picture."));
+            }
+            _ => alert(w!("Your earlier lock screen could not be brought back. Choose one in Settings > Personalization > Lock screen.")),
+        }
+    }
+}
+
+// ---- lock screen ---------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Lock {
+    Done,
+    Failed,
+    NoBackup, // switched off, but there is no earlier picture to put back
+}
+
+unsafe fn wait(status: impl Fn() -> windows_core::Result<AsyncStatus>) -> windows_core::Result<()> {
+    for _ in 0..1500 {
+        match status()? {
+            AsyncStatus::Started => Sleep(10),
+            _ => return Ok(()), // failures are reported by GetResults
+        }
+    }
+    Err(E_FAIL.into())
+}
+
+/// `path` is NUL-terminated.
+unsafe fn set_lock_picture(path: &[u16]) -> windows_core::Result<()> {
+    let open = StorageFile::GetFileFromPathAsync(&HSTRING::from_wide(&path[..path.len() - 1]))?;
+    wait(|| open.Status())?;
+    let set = LockScreen::SetImageFileAsync(&open.GetResults()?)?;
+    wait(|| set.Status())?;
+    set.GetResults()
+}
+
+/// Copies the user's own lock screen picture, because Windows does not keep it.
+unsafe fn back_up_lock_picture() -> Option<Vec<u16>> {
+    let url = LockScreen::OriginalImageFile().ok()?.AbsoluteUri().ok()?;
+    let mut path = alloc::vec![0u16; 32768];
+    let mut n = path.len() as u32;
+    late!("shlwapi.dll", "PathCreateFromUrlW", fn(PCWSTR, *mut u16, *mut u32, u32) -> HRESULT,
+        PCWSTR(url.as_ptr()), path.as_mut_ptr(), &mut n, 0)?.ok().ok()?;
+    let name = String::from_utf16_lossy(&path[..path.iter().position(|&c| c == 0)?]);
+    let dir = data_dir()?;
+    if name.to_ascii_lowercase().starts_with(&String::from_utf16_lossy(&dir).to_ascii_lowercase()) {
+        return None; // one of ours
+    }
+    let ext = name.rsplit('.').next().filter(|e| e.len() <= 4).unwrap_or("jpg");
+    let copy = join(&dir, &format!("lock-before.{ext}"));
+    CopyFileW(PCWSTR(path.as_ptr()), PCWSTR(copy.as_ptr()), false).ok()?;
+    Some(copy)
+}
+
+/// Makes the lock screen match the wallpaper, or puts the user's own picture back once switched off.
+/// `still` is the picture of the chosen built-in wallpaper. Runs on the drawing thread.
+unsafe fn update_lock(still: Option<Vec<u16>>) -> Lock {
+    let shown = reg_string(KEY, w!("LockShown")); // the picture Wisp put there; empty if none
+    if !reg_flag(w!("Lock")) {
+        if shown.is_empty() {
+            return Lock::Done;
+        }
+        let old = reg_string(KEY, w!("LockPrevious"));
+        if !old.is_empty() && set_lock_picture(&old).is_err() {
+            return Lock::Failed; // tried again next time
+        }
+        for name in [w!("LockShown"), w!("LockPrevious")] {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, name);
+        }
+        if old.is_empty() {
+            return Lock::NoBackup;
+        }
+        let _ = DeleteFileW(PCWSTR(old.as_ptr()));
+        return Lock::Done;
+    }
+    let video = reg_string(KEY, w!("Video"));
+    let picture = if current_art().is_some() {
+        still
+    } else if !video.is_empty() {
+        if !exists(&video) {
+            return Lock::Done; // perhaps an unplugged drive: leave everything as it is
+        }
+        video_file(&video)
+    } else {
+        Some(system_wallpaper())
+    };
+    let Some(picture) = picture else { return Lock::Failed };
+    if picture.len() <= 1 || picture == shown {
+        return Lock::Done; // a plain colour, or nothing new
+    }
+    if shown.is_empty() {
+        if let Some(copy) = back_up_lock_picture() {
+            reg_set_string(KEY, w!("LockPrevious"), &copy);
+        }
+    }
+    if set_lock_picture(&picture).is_err() {
+        return Lock::Failed;
+    }
+    reg_set_string(KEY, w!("LockShown"), &picture);
+    Lock::Done
+}
+
+/// Returns an image file with a frame of the video, making it the first time.
+unsafe fn video_file(video: &[u16]) -> Option<Vec<u16>> {
+    let mut found: WIN32_FIND_DATAW = zeroed();
+    let _ = FindClose(FindFirstFileW(PCWSTR(video.as_ptr()), &mut found).ok()?);
+    let time = found.ftLastWriteTime;
+    // FNV-1a over the path and date, so an edited or replaced file gets a new picture.
+    let id = video.iter().map(|&c| c as u32).chain([time.dwLowDateTime, time.dwHighDateTime])
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3));
+    picture(&format!("video-{id:016x}"), ".bmp", |out| {
+        let started = late!("mfplat.dll", "MFStartup", fn(u32, u32) -> HRESULT, MF_VERSION, MFSTARTUP_LITE);
+        if !started.is_some_and(|hr| hr.is_ok()) {
+            return false;
+        }
+        let done = write_frame(video, out).unwrap_or(false);
+        let _ = late!("mfplat.dll", "MFShutdown", fn() -> HRESULT,);
+        done
+    })
+}
+
+/// Writes the frame one second in (the first is often black), or the last of a shorter video.
+unsafe fn write_frame(video: &[u16], out: &mut dyn FnMut(&[u8]) -> bool) -> windows_core::Result<bool> {
+    const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let mut p: Ptr = null_mut();
+    let hr = late!("mfplat.dll", "MFCreateAttributes", fn(*mut Ptr, u32) -> HRESULT, &mut p, 1);
+    let attrs: IMFAttributes = created(hr, p)?;
+    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?; // converts to RGB
+    let mut p: Ptr = null_mut();
+    let hr = late!("mfreadwrite.dll", "MFCreateSourceReaderFromURL", fn(PCWSTR, Ptr, *mut Ptr) -> HRESULT,
+        PCWSTR(video.as_ptr()), attrs.as_raw(), &mut p);
+    let reader: IMFSourceReader = created(hr, p)?;
+    let mut p: Ptr = null_mut();
+    let hr = late!("mfplat.dll", "MFCreateMediaType", fn(*mut Ptr) -> HRESULT, &mut p);
+    let rgb: IMFMediaType = created(hr, p)?;
+    rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+    reader.SetCurrentMediaType(STREAM, None, &rgb)?;
+
+    let mut last = None;
+    for _ in 0..600 {
+        let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+        reader.ReadSample(STREAM, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+        last = sample.or(last);
+        if flags & (MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0) as u32 != 0 || time >= 10_000_000 {
+            break;
+        }
+    }
+    let Some(sample): Option<IMFSample> = last else { return Ok(false) };
+
+    let kind = reader.GetCurrentMediaType(STREAM)?;
+    let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
+    let (full_w, full_h) = ((size >> 32) as usize, size as u32 as usize);
+    let stride = kind.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(-(full_w as isize * 4), |s| s as i32 as isize);
+    // Decoders pad frames, e.g. 1080 lines to 1088; the aperture is the part to show.
+    let (mut left, mut top, mut w, mut h) = (0, 0, full_w, full_h);
+    let mut area = [0u8; 16]; // MFVideoArea
+    if kind.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None).is_ok()
+        || reader.GetNativeMediaType(STREAM, 0)?.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None).is_ok()
+    {
+        let short = |i: usize| i16::from_le_bytes([area[i], area[i + 1]]).max(0) as usize;
+        let long = |i: usize| i32::from_le_bytes([area[i], area[i + 1], area[i + 2], area[i + 3]]).max(0) as usize;
+        let (x, y, aw, ah) = (short(2), short(6), long(8), long(12));
+        if aw > 0 && ah > 0 && x + aw <= full_w && y + ah <= full_h {
+            (left, top, w, h) = (x, y, aw, ah);
+        }
+    }
+
+    let buffer = sample.ConvertToContiguousBuffer()?;
+    let (mut data, mut len): (*mut u8, u32) = (null_mut(), 0);
+    buffer.Lock(&mut data, None, Some(&mut len))?;
+    let pitch = stride.unsigned_abs();
+    let mut ok = !data.is_null() && w > 0 && h > 0 && pitch >= full_w * 4 && len as usize >= pitch * full_h && out(&art::bmp_head(w, h));
+    if ok {
+        let pixels = core::slice::from_raw_parts(data, len as usize);
+        let mut row = alloc::vec![0u8; (w * 3 + 3) & !3];
+        for y in (top..top + h).rev() {
+            let line = if stride < 0 { full_h - 1 - y } else { y };
+            let from = &pixels[line * pitch + left * 4..][..w * 4];
+            for (to, px) in row.chunks_exact_mut(3).zip(from.chunks_exact(4)) {
+                to.copy_from_slice(&px[..3]);
+            }
+            ok = out(&row);
+            if !ok {
+                break;
+            }
+        }
+    }
+    let _ = buffer.Unlock();
+    Ok(ok)
 }
 
 unsafe fn pick_art(scene: &art::Scene) {
@@ -821,6 +1049,7 @@ unsafe fn apply(mut path: Vec<u16>) {
         if start_live() {
             restore_previous();
             reg_set_string(KEY, w!("Video"), &path);
+            update_still(); // for the lock screen
         } else {
             remove_live();
             start_live(); // back to the built-in wallpaper, if one was showing
@@ -833,6 +1062,7 @@ unsafe fn apply(mut path: Vec<u16>) {
         }
         if set_system_wallpaper(&mut path) {
             remove_live();
+            update_still(); // for the lock screen
         } else {
             alert(w!("Windows could not set this image as the wallpaper."));
         }
@@ -899,6 +1129,7 @@ unsafe fn show_menu() {
     let _ = AppendMenuW(menu, grey, 2, if st().paused { w!("Resume") } else { w!("Pause") });
     let _ = AppendMenuW(menu, if art.is_some() { MF_STRING } else { grey }, 3, w!("Remove wallpaper"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    let _ = AppendMenuW(menu, check(reg_flag(w!("Lock"))), 7, w!("Show on lock screen"));
     let _ = AppendMenuW(menu, check(reg_flag(w!("Battery"))), 4, w!("Pause on battery"));
     let _ = AppendMenuW(menu, check(is_autostart()), 5, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -917,13 +1148,18 @@ unsafe fn show_menu() {
         3 => {
             remove_live();
             restore_previous();
+            update_still(); // for the lock screen
         }
         4 => {
-            let v = !reg_flag(w!("Battery")) as u32;
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("Battery"), REG_DWORD.0, Some(addr_of!(v) as _), 4);
+            reg_set_flag(w!("Battery"), !reg_flag(w!("Battery")));
             sync();
         }
         5 => toggle_autostart(),
+        7 => {
+            reg_set_flag(w!("Lock"), !reg_flag(w!("Lock")));
+            st().lock_asked = true;
+            update_still();
+        }
         6 => {
             let _ = DestroyWindow(st().main);
         }
@@ -938,7 +1174,11 @@ unsafe fn show_menu() {
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => sync(),
-        WM_STILL => show_still(),
+        WM_STILL => show_still(match wp.0 {
+            0 => Lock::Done,
+            1 => Lock::Failed,
+            _ => Lock::NoBackup,
+        }),
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => show_menu(),
         WM_ENGINE => {
             let (generation, index) = (lp.0 as usize >> 8, lp.0 as usize & 0xFF);
@@ -947,6 +1187,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             if MF_MEDIA_ENGINE_EVENT(wp.0 as i32) == MF_MEDIA_ENGINE_EVENT_ERROR {
                 remove_live();
+                update_still(); // for the lock screen
                 alert(w!("Windows cannot play this video. Try an H.264 .mp4 file."));
             } else if let Some(sc) = st().screens.get(index) {
                 fit(sc);

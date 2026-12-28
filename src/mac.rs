@@ -1,6 +1,7 @@
 //! macOS backend.
 //!
 //! Video:  one hardware-decoded AVPlayer shared by a desktop-level window per screen.
+//!         A frame of it becomes the system wallpaper, which is what the lock screen shows.
 //! Static: handed to the system wallpaper, so it costs nothing while displayed.
 //! Built-in: drawn by the GPU a few times a second, over a matching still image.
 //! The only timer runs while a built-in wallpaper is visible; everything else reacts to notifications.
@@ -12,10 +13,10 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_av_foundation::*;
-use objc2_core_media::{kCMTimeZero, CMTimeRange};
+use objc2_core_media::{kCMTimeZero, CMTime, CMTimeRange};
 use objc2_foundation::*;
 use objc2_metal::*;
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CALayer, CAMetalDrawable, CAMetalLayer};
@@ -217,18 +218,9 @@ define_class!(
 
         #[unsafe(method(pick:))]
         fn pick(&self, item: &NSMenuItem) {
-            let d = defaults();
-            if current_art().is_none() {
-                let old = NSScreen::mainScreen(self.mtm())
-                    .and_then(|s| NSWorkspace::sharedWorkspace().desktopImageURLForScreen(&s))
-                    .and_then(|u| u.path());
-                match old {
-                    Some(p) => unsafe { d.setObject_forKey(Some(&p), ns!("previous")) },
-                    None => d.removeObjectForKey(ns!("previous")),
-                }
-            }
             let Some(scene) = art::SCENES.get(item.tag() as usize) else { return };
-            unsafe { d.setObject_forKey(Some(&NSString::from_str(scene.name)), ns!("art")) };
+            self.save_previous();
+            unsafe { defaults().setObject_forKey(Some(&NSString::from_str(scene.name)), ns!("art")) };
             self.remove_live();
             self.ivars().paused.set(false);
             self.start_art(); // first, so the choice shows at once
@@ -249,12 +241,11 @@ define_class!(
         /// The still image has been drawn, or could not be.
         #[unsafe(method(stillReady:))]
         fn still_ready(&self, error: Option<&NSString>) {
-            let result = match error {
-                Some(e) => Err(e.to_string()),
-                None => self.show_art(),
-            };
-            if let Err(e) = result {
+            if let Some(e) = error {
                 eprintln!("wisp: still image: {e}");
+                self.put_back(); // rather than keep the picture of an earlier choice
+            } else if self.show_still().is_err() {
+                eprintln!("wisp: macOS refused the still image");
             }
         }
 
@@ -292,8 +283,9 @@ define_class!(
 
         #[unsafe(method(stop:))]
         fn stop(&self, _: Option<&AnyObject>) {
+            defaults().removeObjectForKey(ns!("art"));
             self.remove_live();
-            self.restore_previous();
+            self.put_back();
         }
 
         // Refresh titles and check marks only when the menu is about to open.
@@ -379,52 +371,119 @@ fn current_art() -> Option<&'static art::Scene> {
     art::SCENES.iter().find(|s| s.name == name)
 }
 
+fn current_video() -> Option<PathBuf> {
+    defaults().stringForKey(ns!("video")).map(|s| PathBuf::from(s.to_string()))
+}
+
 fn is_dark() -> bool {
     defaults().stringForKey(ns!("AppleInterfaceStyle")).is_some_and(|s| s.to_string() == "Dark")
+}
+
+fn wallpaper_of(screen: &NSScreen) -> Option<PathBuf> {
+    let url = NSWorkspace::sharedWorkspace().desktopImageURLForScreen(screen)?;
+    Some(PathBuf::from(url.path()?.to_string()))
 }
 
 fn art_dir() -> PathBuf {
     home().join("Library/Application Support/Wisp")
 }
 
-fn art_prefix(scene: &art::Scene, w: usize, h: usize) -> String {
-    format!("{}-v{}-{w}x{h}-", scene.name, art::VERSION)
+/// Whether a file in `art_dir` is a picture Wisp made.
+fn is_still(name: &str) -> bool {
+    name.starts_with("video-") && name.ends_with(".jpg")
+        || name.ends_with(".bmp") && art::SCENES.iter().any(|s| name.starts_with(&format!("{}-v", s.name)))
 }
 
-fn art_path(scene: &art::Scene, dark: bool, w: usize, h: usize) -> PathBuf {
-    art_dir().join(format!("{}{}.bmp", art_prefix(scene, w, h), if dark { "dark" } else { "light" }))
+/// The picture standing in for a moving wallpaper wherever only the system one shows.
+enum Still {
+    Art { scene: &'static str, dark: bool, w: usize, h: usize },
+    Video(PathBuf),
 }
 
-/// Draws the image file for a scene unless it exists. Only the current scene stays on disk.
-fn art_file(scene: &art::Scene, dark: bool, w: usize, h: usize) -> std::io::Result<()> {
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = ONE_AT_A_TIME.lock();
-    let is_current = || current_art().is_some_and(|s| s.name == scene.name);
-    let (dir, prefix, file) = (art_dir(), art_prefix(scene, w, h), art_path(scene, dark, w, h));
-    if file.exists() || !is_current() {
-        return Ok(());
+impl Still {
+    /// Pictures with the same prefix may stay on disk together.
+    fn name(&self) -> std::io::Result<(String, &'static str)> {
+        Ok(match self {
+            Self::Art { scene, dark, w, h } => {
+                (format!("{scene}-v{}-{w}x{h}-", art::VERSION), if *dark { "dark.bmp" } else { "light.bmp" })
+            }
+            Self::Video(path) => {
+                use std::hash::{Hash, Hasher};
+                let mut id = std::hash::DefaultHasher::new();
+                // With the date, so an edited or replaced file gets a new picture.
+                (path, std::fs::metadata(path)?.modified()?).hash(&mut id);
+                (format!("video-{:016x}", id.finish()), ".jpg")
+            }
+        })
     }
-    std::fs::create_dir_all(&dir)?;
-    let part = dir.join("drawing.part");
-    let mut out = std::fs::File::create(&part)?;
-    let mut result = Ok(());
-    art::draw(scene, dark, 0.0, w, h, &mut |row| {
-        result = out.write_all(row);
-        result.is_ok()
-    });
-    result?;
-    if !is_current() {
-        return std::fs::remove_file(&part);
+
+    fn file(&self) -> std::io::Result<PathBuf> {
+        self.name().map(|(prefix, suffix)| art_dir().join(prefix + suffix))
     }
-    std::fs::rename(&part, &file)?;
-    for old in std::fs::read_dir(&dir)?.flatten() {
-        let name = old.file_name().to_string_lossy().into_owned();
-        // Touch only files this function made.
-        if name.ends_with(".bmp") && !name.starts_with(&prefix) && art::SCENES.iter().any(|s| name.starts_with(&format!("{}-v", s.name))) {
-            let _ = std::fs::remove_file(old.path());
+
+    fn is_current(&self) -> bool {
+        match self {
+            Self::Art { scene, .. } => current_art().is_some_and(|s| s.name == *scene),
+            Self::Video(path) => current_art().is_none() && current_video().as_ref() == Some(path),
         }
     }
-    Ok(())
+
+    /// Makes the image file unless it exists. Only the current choice stays on disk.
+    fn make(&self) -> std::io::Result<()> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock();
+        let (dir, (prefix, _), file) = (art_dir(), self.name()?, self.file()?);
+        if file.exists() || !self.is_current() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&dir)?;
+        let part = dir.join("drawing.part");
+        match self {
+            Self::Art { scene, dark, w, h } => {
+                let Some(scene) = art::SCENES.iter().find(|s| s.name == *scene) else { return Ok(()) };
+                let mut out = std::fs::File::create(&part)?;
+                let mut result = Ok(());
+                art::draw(scene, *dark, 0.0, *w, *h, &mut |row| {
+                    result = out.write_all(row);
+                    result.is_ok()
+                });
+                result?;
+            }
+            Self::Video(path) => std::fs::write(&part, video_frame(path)?)?,
+        }
+        if !self.is_current() {
+            return std::fs::remove_file(&part);
+        }
+        std::fs::rename(&part, &file)?;
+        for old in std::fs::read_dir(&dir)?.flatten() {
+            let name = old.file_name().to_string_lossy().into_owned();
+            if is_still(&name) && !name.starts_with(&prefix) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A JPEG of the video about one second in, because the first frame is often black.
+fn video_frame(path: &Path) -> std::io::Result<Vec<u8>> {
+    let failed = |e: Retained<NSError>| std::io::Error::other(e.to_string());
+    unsafe {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+        #[allow(deprecated)]
+        let length = asset.duration().seconds();
+        let at = if length.is_finite() { (length / 2.0).min(1.0) } else { 0.0 };
+        let maker = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
+        maker.setAppliesPreferredTrackTransform(true);
+        #[allow(deprecated)]
+        let image = maker.copyCGImageAtTime_actualTime_error(CMTime::with_seconds(at, 600), std::ptr::null_mut()).map_err(failed)?;
+        let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+        let quality = NSNumber::new_f64(0.9);
+        let options = NSDictionary::from_slices(&[NSImageCompressionFactor], &[quality.as_ref() as &AnyObject]);
+        let data = bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &options);
+        data.map(|d| d.to_vec()).ok_or_else(|| std::io::Error::other("could not encode the frame"))
+    }
 }
 
 fn login_plist() -> PathBuf {
@@ -637,13 +696,21 @@ impl App {
             .max_by_key(|(w, h)| w * h)
     }
 
-    /// Draws the still image if needed, on another thread because it takes a moment, then shows it.
+    /// The still image that belongs to the current choice; none for a plain image.
+    fn wanted_still(&self) -> Option<Still> {
+        if let Some(scene) = current_art() {
+            let (w, h) = self.still_size()?;
+            return Some(Still::Art { scene: scene.name, dark: is_dark(), w, h });
+        }
+        current_video().map(Still::Video)
+    }
+
+    /// Makes the still image if needed, on another thread because it takes a moment, then shows it.
     fn update_still(&self) {
-        let (Some(scene), Some((w, h))) = (current_art(), self.still_size()) else { return };
-        let dark = is_dark();
+        let Some(still) = self.wanted_still() else { return self.put_back() };
         let me = self as *const Self as usize; // the app object lives until the process exits
         std::thread::spawn(move || {
-            let error = art_file(scene, dark, w, h).err().map(|e| NSString::from_str(&e.to_string()));
+            let error = objc2::rc::autoreleasepool(|_| still.make()).err().map(|e| NSString::from_str(&e.to_string()));
             unsafe {
                 let me = &*(me as *const AnyObject);
                 let _: () = msg_send![me, performSelectorOnMainThread: sel!(stillReady:), withObject: error.as_deref(), waitUntilDone: false];
@@ -651,40 +718,55 @@ impl App {
         });
     }
 
-    /// Puts the still image of the chosen wallpaper on every screen that lacks it, if it is drawn.
-    fn show_art(&self) -> Result<(), String> {
-        let (Some(scene), Some((w, h))) = (current_art(), self.still_size()) else { return Ok(()) };
-        let file = art_path(scene, is_dark(), w, h);
-        if !file.exists() {
-            return Ok(()); // another choice was made meanwhile; its own image is on the way
+    /// Puts the still image of the current choice on every screen that lacks it, if it is made.
+    fn show_still(&self) -> Result<(), Retained<NSError>> {
+        match self.wanted_still().and_then(|s| s.file().ok()) {
+            Some(file) if file.exists() => self.set_wallpaper(&file, |_| true),
+            _ => Ok(()), // another choice was made meanwhile; its own image is on the way
         }
-        self.set_wallpaper(&file).map_err(|_| "macOS refused the image".into())
     }
 
-    fn set_wallpaper(&self, file: &Path) -> Result<(), Retained<NSError>> {
-        let path = NSString::from_str(&file.to_string_lossy());
-        let url = NSURL::fileURLWithPath(&path);
+    /// Sets the wallpaper of the screens whose present one passes `replace`.
+    fn set_wallpaper(&self, file: &Path, replace: impl Fn(&Path) -> bool) -> Result<(), Retained<NSError>> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
         let ws = NSWorkspace::sharedWorkspace();
+        // Fill the screen with a video's frame, as the video itself does.
+        let options = if file.extension().is_some_and(|e| e == "jpg") && file.starts_with(art_dir()) {
+            let fill = NSNumber::new_usize(NSImageScaling::ScaleProportionallyUpOrDown.0);
+            let clip = NSNumber::new_bool(true);
+            unsafe {
+                NSDictionary::from_slices(
+                    &[NSWorkspaceDesktopImageScalingKey, NSWorkspaceDesktopImageAllowClippingKey],
+                    &[fill.as_ref() as &AnyObject, clip.as_ref()],
+                )
+            }
+        } else {
+            NSDictionary::new()
+        };
         for screen in NSScreen::screens(self.mtm()).iter() {
-            if ws.desktopImageURLForScreen(&screen).and_then(|u| u.path()).is_some_and(|p| p == path) {
+            let now = wallpaper_of(&screen);
+            if now.as_deref() == Some(file) || !replace(now.as_deref().unwrap_or(Path::new(""))) {
                 continue;
             }
-            unsafe { ws.setDesktopImageURL_forScreen_options_error(&url, &screen, &NSDictionary::new()) }?;
+            unsafe { ws.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) }?;
         }
         Ok(())
     }
 
-    /// Leaves the built-in wallpapers and brings back whatever was there before them.
-    fn restore_previous(&self) {
-        let d = defaults();
-        if current_art().is_none() {
-            return;
+    /// Remembers the user's own wallpaper before covering it.
+    fn save_previous(&self) {
+        let Some(now) = NSScreen::mainScreen(self.mtm()).and_then(|s| wallpaper_of(&s)) else { return };
+        if !now.starts_with(art_dir()) {
+            unsafe { defaults().setObject_forKey(Some(&NSString::from_str(&now.to_string_lossy())), ns!("previous")) };
         }
-        d.removeObjectForKey(ns!("art"));
-        if let Some(p) = d.stringForKey(ns!("previous")).map(|s| PathBuf::from(s.to_string())) {
-            if p.exists() {
-                let _ = self.set_wallpaper(&p);
-            }
+    }
+
+    /// Replaces Wisp's own still images, and only those, with the wallpaper from before them.
+    /// Each Space has its own wallpaper, so this also runs when another one comes into view.
+    fn put_back(&self) {
+        let Some(old) = defaults().stringForKey(ns!("previous")).map(|s| PathBuf::from(s.to_string())) else { return };
+        if old.exists() {
+            let _ = self.set_wallpaper(&old, |now| now.starts_with(art_dir()));
         }
     }
 
@@ -693,17 +775,20 @@ impl App {
         if VIDEO.contains(&ext.as_str()) {
             match make_live(path, self.mtm()) {
                 Some(live) => {
-                    self.restore_previous();
+                    self.save_previous();
+                    defaults().removeObjectForKey(ns!("art"));
                     unsafe { defaults().setObject_forKey(Some(&NSString::from_str(path)), ns!("video")) };
                     self.ivars().paused.set(false);
                     self.set_live(Some(live));
+                    self.update_still();
                 }
                 None => self.alert("macOS cannot play this video. Try an H.264 or HEVC .mp4 or .mov file."),
             }
         } else if IMAGE.contains(&ext.as_str()) {
-            if self.set_wallpaper(Path::new(path)).is_err() {
+            if self.set_wallpaper(Path::new(path), |_| true).is_err() {
                 return self.alert("macOS could not set this image as the wallpaper.");
             }
+            self.save_previous(); // for other Spaces that still show Wisp's picture
             defaults().removeObjectForKey(ns!("art"));
             self.remove_live();
         } else {

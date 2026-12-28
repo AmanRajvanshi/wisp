@@ -995,8 +995,8 @@ pub fn frame(scene: &Scene, dark: f32, t: f64, w: usize, h: usize) -> Frame {
     f
 }
 
-/// Draws a scene as a 24-bit BMP, passing it to `out` one row at a time. Stops if `out` fails.
-pub fn draw(scene: &Scene, dark: bool, t: f64, w: usize, h: usize, out: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+/// The header of a 24-bit BMP; rows follow, bottom first, each padded to 4 bytes.
+pub fn bmp_head(w: usize, h: usize) -> [u8; 54] {
     let stride = (w * 3 + 3) & !3;
     let mut head = [0u8; 54];
     head[..2].copy_from_slice(b"BM");
@@ -1004,7 +1004,13 @@ pub fn draw(scene: &Scene, dark: bool, t: f64, w: usize, h: usize, out: &mut dyn
     for (at, v) in fields {
         head[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
     }
-    if !out(&head) {
+    head
+}
+
+/// Draws a scene as a 24-bit BMP, passing it to `out` one row at a time. Stops if `out` fails.
+pub fn draw(scene: &Scene, dark: bool, t: f64, w: usize, h: usize, out: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+    let stride = (w * 3 + 3) & !3;
+    if !out(&bmp_head(w, h)) {
         return false;
     }
 
