@@ -1,0 +1,10 @@
+[package]
+name = "bindgen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+windows-bindgen = "=0.65.0" # pairs with windows-core 0.62; has the Option/Result-style Win32 metadata

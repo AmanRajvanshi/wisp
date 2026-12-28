@@ -1,0 +1,3 @@
+# Rust's bundled linker builds the Windows version from any OS, without Visual Studio.
+[target.'cfg(all(windows, target_env = "msvc"))']
+linker = "rust-lld"
