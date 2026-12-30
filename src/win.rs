@@ -4,7 +4,8 @@
 //!         placed between the wallpaper and the desktop icons.
 //! Static: handed to the system wallpaper, so it costs nothing while displayed.
 //! Built-in: drawn by the GPU a few times a second in the same kind of window, over a matching still image.
-//! Lock screen: if asked, shows the same picture, or a frame of the video. Windows allows no motion there.
+//! Lock screen: if asked, shows the same picture, a frame of the video, or something of its own.
+//!         Windows allows no motion there, but it can run a screen saver first: see saver.rs.
 extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
@@ -120,6 +121,8 @@ struct State {
     drawing: bool, // a still image is being drawn on another thread
     redraw: bool,  // and another one is needed after it
     lock_asked: bool, // the user just switched the lock screen on or off, so report problems
+    saver: bool,             // this process is the screen saver
+    mouse: Option<(i32, i32)>, // where it was when the screen saver started
     path: Vec<u16>, // NUL-terminated; empty when no live wallpaper is set
     generation: usize,
     paused: bool,
@@ -142,6 +145,8 @@ static STATE: Global = Global(UnsafeCell::new(State {
     drawing: false,
     redraw: false,
     lock_asked: false,
+    saver: false,
+    mouse: None,
     path: Vec::new(),
     generation: 0,
     paused: false,
@@ -250,6 +255,8 @@ type Ptr = *mut c_void;
 
 #[path = "window.rs"]
 mod window; // after `late!`, which it uses
+#[path = "saver.rs"]
+mod saver;
 
 /// Turns a late-bound "create" call into the interface it returned.
 unsafe fn created<T: Interface>(hr: Option<HRESULT>, p: Ptr) -> windows_core::Result<T> {
@@ -331,6 +338,60 @@ unsafe fn current_art() -> Option<&'static art::Scene> {
     art::SCENES.iter().find(|s| wide(s.name) == name)
 }
 
+const ART: &str = "art:"; // before the name of a built-in wallpaper, in the setting for the lock screen
+
+/// What was chosen for the lock screen alone: `ART` and a name, or a path. Empty if it follows the desktop.
+unsafe fn own_lock() -> Vec<u16> {
+    reg_string(KEY, w!("LockChoice"))
+}
+
+unsafe fn lock_scene() -> Option<&'static art::Scene> {
+    let own = own_lock();
+    if own.is_empty() {
+        return current_art();
+    }
+    art::SCENES.iter().find(|s| wide(&format!("{ART}{}", s.name)) == own)
+}
+
+/// The file for the lock screen, if it is one that Wisp was given.
+unsafe fn lock_file() -> Vec<u16> {
+    let own = own_lock();
+    if lock_scene().is_some() {
+        Vec::new()
+    } else if own.is_empty() {
+        reg_string(KEY, w!("Video"))
+    } else {
+        own
+    }
+}
+
+/// `choice` is as in `own_lock`.
+unsafe fn set_lock(choice: &[u16]) {
+    if choice.is_empty() {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("LockChoice"));
+    } else {
+        reg_set_string(KEY, w!("LockChoice"), choice);
+        reg_set_flag(w!("Lock"), true);
+    }
+    st().lock_asked = true;
+    update_still();
+}
+
+/// The built-in wallpaper that this process draws.
+unsafe fn shown_art() -> Option<&'static art::Scene> {
+    if st().saver { lock_scene().or(Some(&art::SCENES[0])) } else { current_art() }
+}
+
+/// The file name's ending in lower case. `path` is NUL-terminated.
+fn extension(path: &[u16]) -> String {
+    let s = String::from_utf16_lossy(path.strip_suffix(&[0]).unwrap_or(path));
+    s.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+}
+
+fn is_video(path: &[u16]) -> bool {
+    VIDEO.contains(&extension(path).as_str())
+}
+
 unsafe fn is_dark() -> bool {
     let (mut light, mut n) = (1u32, 4u32); // the value is missing until the user first picks a mode
     let _ = RegGetValueW(HKEY_CURRENT_USER, THEME, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(addr_of_mut!(light) as _), Some(&mut n));
@@ -373,7 +434,7 @@ unsafe fn exists(path: &[u16]) -> bool {
 }
 
 /// Returns the picture `prefix` + `suffix`, having `make` write it if it is missing.
-/// Pictures with another prefix are then removed, so only the current choice stays on disk.
+/// Others are then removed, so only the current choices stay on disk.
 unsafe fn picture(prefix: &str, suffix: &str, make: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> bool) -> Option<Vec<u16>> {
     let dir = data_dir()?;
     let file = join(&dir, &format!("{prefix}{suffix}"));
@@ -390,8 +451,13 @@ unsafe fn picture(prefix: &str, suffix: &str, make: impl FnOnce(&mut dyn FnMut(&
     if !made || MoveFileExW(PCWSTR(part.as_ptr()), PCWSTR(file.as_ptr()), MOVEFILE_REPLACE_EXISTING).is_err() {
         return None;
     }
-    // Remove earlier pictures, and only those.
-    for pattern in art::SCENES.iter().map(|s| format!("{}-v*.bmp", s.name)).chain(Some(String::from("video-*.bmp"))) {
+    // Remove earlier pictures, and only those. The desktop and the lock screen may each have one.
+    let in_use = [current_art(), lock_scene()].map(|s| s.map_or(String::from("video-"), |s| format!("{}-v", s.name)));
+    for start in art::SCENES.iter().map(|s| format!("{}-v", s.name)).chain(Some(String::from("video-"))) {
+        if in_use.contains(&start) && !prefix.starts_with(&start) {
+            continue;
+        }
+        let pattern = format!("{start}*.bmp");
         let mut found: WIN32_FIND_DATAW = zeroed();
         let Ok(search) = FindFirstFileW(PCWSTR(join(&dir, &pattern).as_ptr()), &mut found) else { continue };
         loop {
@@ -424,11 +490,10 @@ unsafe fn still_size() -> Option<(usize, usize)> {
 
 unsafe extern "system" fn draw_still(main: *mut c_void) -> u32 {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    let still = match (current_art(), still_size()) {
-        (Some(scene), Some((w, h))) => art_file(scene, is_dark(), w, h),
-        _ => None,
-    };
-    let result = update_lock(still);
+    if let (Some(scene), Some((w, h))) = (current_art(), still_size()) {
+        art_file(scene, is_dark(), w, h);
+    }
+    let result = update_lock();
     CoUninitialize();
     let _ = PostMessageW(Some(HWND(main)), WM_STILL, WPARAM(result as usize), LPARAM(0));
     0
@@ -522,8 +587,8 @@ unsafe fn back_up_lock_picture() -> Option<Vec<u16>> {
 }
 
 /// Makes the lock screen match the wallpaper, or puts the user's own picture back once switched off.
-/// `still` is the picture of the chosen built-in wallpaper. Runs on the drawing thread.
-unsafe fn update_lock(still: Option<Vec<u16>>) -> Lock {
+/// Runs on the drawing thread.
+unsafe fn update_lock() -> Lock {
     let shown = reg_string(KEY, w!("LockShown")); // the picture Wisp put there; empty if none
     if !reg_flag(w!("Lock")) {
         if shown.is_empty() {
@@ -542,14 +607,14 @@ unsafe fn update_lock(still: Option<Vec<u16>>) -> Lock {
         let _ = DeleteFileW(PCWSTR(old.as_ptr()));
         return Lock::Done;
     }
-    let video = reg_string(KEY, w!("Video"));
-    let picture = if current_art().is_some() {
-        still
-    } else if !video.is_empty() {
-        if !exists(&video) {
+    let file = lock_file();
+    let picture = if let Some(scene) = lock_scene() {
+        still_size().and_then(|(w, h)| art_file(scene, is_dark(), w, h))
+    } else if !file.is_empty() {
+        if !exists(&file) {
             return Lock::Done; // perhaps an unplugged drive: leave everything as it is
         }
-        video_file(&video)
+        if is_video(&file) { video_file(&file) } else { Some(file) }
     } else {
         Some(system_wallpaper())
     };
@@ -802,7 +867,7 @@ unsafe fn make_painter(scene: &art::Scene) -> windows_core::Result<Painter> {
 
 unsafe fn make_canvas(hwnd: HWND, w: i32, h: i32) -> windows_core::Result<Canvas> {
     if st().painter.is_none() {
-        let Some(scene) = current_art() else { return Err(E_FAIL.into()) };
+        let Some(scene) = shown_art() else { return Err(E_FAIL.into()) };
         st().painter = Some(make_painter(scene)?);
     }
     let Some(painter) = &st().painter else { return Err(E_FAIL.into()) };
@@ -846,7 +911,7 @@ impl Painter {
 
 /// Moves the animation on and draws it. `all` includes monitors where it is not playing.
 unsafe fn draw_art(all: bool) {
-    let Some(scene) = current_art() else { return };
+    let Some(scene) = shown_art() else { return };
     let dark = is_dark();
     let s = st();
     let now = seconds();
@@ -865,7 +930,9 @@ unsafe fn draw_art(all: bool) {
             }
         }
     }
-    if lost {
+    if lost && s.saver {
+        PostQuitMessage(0); // Windows then shows the lock screen
+    } else if lost {
         // The graphics driver was updated or reset: start over with a new device.
         stop_live();
         SetCoalescableTimer(Some(st().main), 2, 2000, Some(rebuild_timer), 0);
@@ -931,18 +998,23 @@ unsafe fn stop_live() {
     repaint_wallpaper();
 }
 
+/// False on Windows "N" editions without the Media Feature Pack.
+unsafe fn start_media() -> bool {
+    if !st().media_ready {
+        let hr = late!("mfplat.dll", "MFStartup", fn(u32, u32) -> HRESULT, MF_VERSION, MFSTARTUP_LITE);
+        st().media_ready = hr.unwrap_or(E_FAIL).is_ok();
+    }
+    st().media_ready
+}
+
 unsafe fn start_live() -> bool {
     stop_live();
     let video = !st().path.is_empty();
     if !video && current_art().is_none() {
         return true;
     }
-    if video && !st().media_ready {
-        let hr = late!("mfplat.dll", "MFStartup", fn(u32, u32) -> HRESULT, MF_VERSION, MFSTARTUP_LITE);
-        if hr.unwrap_or(E_FAIL).is_err() {
-            return false; // Windows "N" editions without the Media Feature Pack
-        }
-        st().media_ready = true;
+    if video && !start_media() {
+        return false;
     }
     let Some(host) = desktop_host() else { return false };
     let mut origin = RECT::default();
@@ -1086,9 +1158,8 @@ unsafe fn remove_live() {
 
 /// `path` is NUL-terminated.
 unsafe fn apply(mut path: Vec<u16>) {
-    let s = String::from_utf16_lossy(&path[..path.len() - 1]);
-    let ext = s.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if VIDEO.contains(&ext.as_str()) {
+    let ext = extension(&path);
+    if is_video(&path) {
         st().path = path.clone();
         st().paused = false;
         if start_live() {
@@ -1116,7 +1187,8 @@ unsafe fn apply(mut path: Vec<u16>) {
     }
 }
 
-unsafe fn choose() {
+/// NUL-terminated.
+unsafe fn ask_for_file() -> Option<Vec<u16>> {
     let mut filter = String::from("Videos and images\0");
     for e in VIDEO.iter().chain(IMAGE) {
         filter.push_str(&format!("*.{e};"));
@@ -1132,10 +1204,12 @@ unsafe fn choose() {
     o.nMaxFile = file.len() as u32;
     o.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_EXPLORER;
     let ok = late!("comdlg32.dll", "GetOpenFileNameW", fn(*mut OPENFILENAMEW) -> BOOL, &mut o);
-    if ok.is_some_and(|b| b.as_bool()) {
-        let n = file.iter().position(|&c| c == 0).unwrap_or(0);
-        apply(file[..=n].to_vec());
+    if !ok.is_some_and(|b| b.as_bool()) {
+        return None;
     }
+    let n = file.iter().position(|&c| c == 0)?;
+    file.truncate(n + 1);
+    Some(file)
 }
 
 unsafe fn tray(msg: NOTIFY_ICON_MESSAGE) {
@@ -1177,9 +1251,13 @@ unsafe fn show_menu() {
     let _ = AppendMenuW(menu, if art.is_some() { MF_STRING } else { grey }, 3, w!("Remove wallpaper"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, check(reg_flag(w!("Lock"))), 7, w!("Show on lock screen"));
+    let _ = AppendMenuW(menu, check(saver::is_on()), 9, w!("Moving screen saver"));
     let _ = AppendMenuW(menu, check(reg_flag(w!("Battery"))), 4, w!("Pause on battery"));
     let _ = AppendMenuW(menu, check(is_autostart()), 5, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    if saver::is_on() {
+        let _ = AppendMenuW(menu, MF_STRING, 10, w!("Start screen saver and lock"));
+    }
     let _ = AppendMenuW(menu, MF_STRING, 6, w!("Quit Wisp"));
     let mut p = POINT::default();
     let _ = GetCursorPos(&mut p);
@@ -1192,7 +1270,11 @@ unsafe fn show_menu() {
 /// Carries out a choice from the menu or the window.
 unsafe fn act(id: usize) {
     match id {
-        1 => choose(),
+        1 => {
+            if let Some(file) = ask_for_file() {
+                apply(file);
+            }
+        }
         2 => {
             st().paused = !st().paused;
             sync();
@@ -1217,6 +1299,8 @@ unsafe fn act(id: usize) {
             return;
         }
         8 => return window::open(),
+        9 => saver::toggle(),
+        10 => return saver::start(),
         id => {
             if let Some(scene) = id.checked_sub(MENU_ART).and_then(|i| art::SCENES.get(i)) {
                 pick_art(scene);
@@ -1330,6 +1414,9 @@ unsafe fn argument() -> Vec<u16> {
 
 unsafe fn run() {
     let mut arg = argument();
+    if saver::serve(&arg) {
+        return;
+    }
     let background = arg == wide(BACKGROUND);
     if background {
         arg.clear();
@@ -1348,6 +1435,7 @@ unsafe fn run() {
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     follow_dark_mode();
     init_autostart();
+    saver::update();
     let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
     let mut class: WNDCLASSW = zeroed();
     class.hInstance = instance;

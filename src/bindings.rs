@@ -710,6 +710,26 @@ pub unsafe fn GetProcessHeap() -> windows_core::Result<HANDLE> {
         .ok_or_else(windows_core::Error::from_thread)
 }
 #[inline]
+pub unsafe fn GetShortPathNameW<P0>(lpszlongpath: P0, lpszshortpath: Option<&mut [u16]>) -> u32
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("kernel32.dll" "system" fn GetShortPathNameW(lpszlongpath : windows_core::PCWSTR, lpszshortpath : windows_core::PWSTR, cchbuffer : u32) -> u32);
+    unsafe {
+        GetShortPathNameW(
+            lpszlongpath.param().abi(),
+            core::mem::transmute(
+                lpszshortpath
+                    .as_deref()
+                    .map_or(core::ptr::null(), |slice| slice.as_ptr()),
+            ),
+            lpszshortpath
+                .as_deref()
+                .map_or(0, |slice| slice.len().try_into().unwrap()),
+        )
+    }
+}
+#[inline]
 pub unsafe fn GetStockObject(i: GET_STOCK_OBJECT_FLAGS) -> HGDIOBJ {
     windows_core::link!("gdi32.dll" "system" fn GetStockObject(i : GET_STOCK_OBJECT_FLAGS) -> HGDIOBJ);
     unsafe { GetStockObject(i) }
@@ -16744,6 +16764,7 @@ impl core::ops::Not for SCROLL_WINDOW_FLAGS {
         Self(self.0.not())
     }
 }
+pub const SC_SCREENSAVE: u32 = 61760u32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SECURITY_ATTRIBUTES {
@@ -16841,6 +16862,8 @@ pub const SPI_GETDESKWALLPAPER: SYSTEM_PARAMETERS_INFO_ACTION =
     SYSTEM_PARAMETERS_INFO_ACTION(115u32);
 pub const SPI_SETDESKWALLPAPER: SYSTEM_PARAMETERS_INFO_ACTION =
     SYSTEM_PARAMETERS_INFO_ACTION(20u32);
+pub const SPI_SETSCREENSAVEACTIVE: SYSTEM_PARAMETERS_INFO_ACTION =
+    SYSTEM_PARAMETERS_INFO_ACTION(17u32);
 pub const SRCCOPY: ROP_CODE = ROP_CODE(13369376u32);
 pub const SWP_NOACTIVATE: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(16u32);
 pub const SWP_NOMOVE: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(2u32);
@@ -17713,16 +17736,21 @@ pub const WM_ENTERSIZEMOVE: u32 = 561u32;
 pub const WM_ERASEBKGND: u32 = 20u32;
 pub const WM_EXITSIZEMOVE: u32 = 562u32;
 pub const WM_GETMINMAXINFO: u32 = 36u32;
+pub const WM_KEYDOWN: u32 = 256u32;
 pub const WM_LBUTTONDOWN: u32 = 513u32;
 pub const WM_LBUTTONUP: u32 = 514u32;
+pub const WM_MBUTTONDOWN: u32 = 519u32;
 pub const WM_MOUSEMOVE: u32 = 512u32;
 pub const WM_MOUSEWHEEL: u32 = 522u32;
 pub const WM_PAINT: u32 = 15u32;
 pub const WM_POWERBROADCAST: u32 = 536u32;
+pub const WM_RBUTTONDOWN: u32 = 516u32;
 pub const WM_RBUTTONUP: u32 = 517u32;
 pub const WM_SETCURSOR: u32 = 32u32;
 pub const WM_SETTINGCHANGE: u32 = 26u32;
 pub const WM_SIZE: u32 = 5u32;
+pub const WM_SYSCOMMAND: u32 = 274u32;
+pub const WM_SYSKEYDOWN: u32 = 260u32;
 pub const WM_TIMER: u32 = 275u32;
 pub const WM_WTSSESSION_CHANGE: u32 = 689u32;
 #[repr(C)]
@@ -17790,6 +17818,7 @@ pub const WS_EX_LAYERED: WINDOW_EX_STYLE = WINDOW_EX_STYLE(524288u32);
 pub const WS_EX_NOACTIVATE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(134217728u32);
 pub const WS_EX_NOREDIRECTIONBITMAP: WINDOW_EX_STYLE = WINDOW_EX_STYLE(2097152u32);
 pub const WS_EX_TOOLWINDOW: WINDOW_EX_STYLE = WINDOW_EX_STYLE(128u32);
+pub const WS_EX_TOPMOST: WINDOW_EX_STYLE = WINDOW_EX_STYLE(8u32);
 pub const WS_EX_TRANSPARENT: WINDOW_EX_STYLE = WINDOW_EX_STYLE(32u32);
 pub const WS_OVERLAPPEDWINDOW: WINDOW_STYLE = WINDOW_STYLE(13565952u32);
 pub const WS_POPUP: WINDOW_STYLE = WINDOW_STYLE(2147483648u32);

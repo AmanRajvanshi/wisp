@@ -14,22 +14,29 @@ const NAME_ROOM: i32 = 34; // around the picture: a ring, and the name below
 const CONTROL: usize = 1000; // control ids are menu ids plus this; lower ones are Enter and Esc
 
 /// Menu id, name, and place in the settings: left, top (from the bottom, if negative) and width.
-const BUTTONS: [(usize, &str, i32, i32, i32); 7] = [
-    (1, "Choose file…", 20, 84, 192),
-    (2, "Pause", 20, 124, 92),
-    (3, "Remove", 120, 124, 92),
-    (7, "Show on lock screen", 20, 184, 192),
-    (4, "Pause on battery", 20, 220, 192),
-    (5, "Start with Windows", 20, 256, 192),
+const BUTTONS: [(usize, &str, i32, i32, i32); 10] = [
+    (TAB_DESKTOP, "Desktop", 20, 16, 94),
+    (TAB_LOCK, "Lock screen", 118, 16, 94),
+    (1, "Choose file…", 20, 128, 192),
+    (2, "Pause", 20, 168, 92),
+    (3, "Remove", 120, 168, 92),
+    (7, "Show on lock screen", 20, 224, 192),
+    (9, "Moving screen saver", 20, 260, 192),
+    (4, "Pause on battery", 20, 296, 192),
+    (5, "Start with Windows", 20, 332, 192),
     (6, "Quit Wisp", 20, -52, 192),
 ];
 const BUTTON_HEIGHT: i32 = 32;
+// What the buttons and the gallery are about. Not in the menu.
+const TAB_DESKTOP: usize = 20;
+const TAB_LOCK: usize = 21;
 
 pub struct Ui {
     pub hwnd: HWND,
     panel: HWND,
     dpi: i32,
     dark: bool,
+    for_lock: bool, // choosing for the lock screen
     sizing: bool, // the user is dragging the border
     scroll: i32,
     drag: Option<i32>, // where the scroll bar was grabbed, from its top
@@ -158,11 +165,26 @@ unsafe fn fill(dc: HDC, r: &RECT, color: u32) {
     let _ = DeleteObject(HGDIOBJ(brush.0));
 }
 
+/// The built-in wallpaper to mark in the gallery.
+unsafe fn chosen_art(ui: &Ui) -> Option<&'static art::Scene> {
+    if ui.for_lock { lock_scene() } else { current_art() }
+}
+
+/// What button `id` says at the moment.
+fn label(ui: &Ui, id: usize, name: &'static str) -> &'static str {
+    match id {
+        2 if st().paused => "Resume",
+        3 if ui.for_lock => "Same as desktop",
+        _ => name,
+    }
+}
+
 unsafe fn is_on(id: usize) -> Option<bool> {
     match id {
         7 => Some(reg_flag(w!("Lock"))),
         4 => Some(reg_flag(w!("Battery"))),
         5 => Some(is_autostart()),
+        9 => Some(saver::is_on()),
         _ => None,
     }
 }
@@ -180,7 +202,7 @@ unsafe fn draw_control(d: &DRAWITEMSTRUCT) {
     let inside = |by: i32, h: i32| (by, by, w - 2 * by, h - 2 * by);
 
     if let Some((i, scene)) = tile {
-        let chosen = current_art().is_some_and(|s| s.name == scene.name);
+        let chosen = chosen_art(ui).is_some_and(|s| s.name == scene.name);
         let edge = ui.px(4);
         let framed = h - ui.px(NAME_ROOM) + 2 * edge;
         if chosen || focus {
@@ -221,13 +243,13 @@ unsafe fn draw_control(d: &DRAWITEMSTRUCT) {
             sheet.round((kx, y + inset, knob, knob), knob / 2, |_, _| 0xFFFFFF);
             sheet.text(name, (ui.px(4), 0, x - ui.px(6), h), ui.fonts[0], c.text, false);
         } else {
-            let plain = id == 6; // the least important, so just its name
+            let tab = matches!(id, TAB_DESKTOP | TAB_LOCK);
+            let plain = id == 6 || tab && (id == TAB_LOCK) != ui.for_lock; // just its name
             if !plain || pressed {
                 let by = if focus { 2 * ring } else { 0 };
                 sheet.round(inside(by, h), radius, |_, _| if pressed { c.pressed } else { c.button });
             }
-            let name = if id == 2 && st().paused { "Resume" } else { name };
-            sheet.text(name, (0, 0, w, h), ui.fonts[0], if plain || has(ODS_DISABLED) { c.dim } else { c.text }, true);
+            sheet.text(label(ui, id, name), (0, 0, w, h), ui.fonts[0], if plain || has(ODS_DISABLED) { c.dim } else { c.text }, true);
         }
     }
     sheet.finish(d.hDC, d.rcItem.left, d.rcItem.top);
@@ -258,21 +280,25 @@ unsafe fn paint(hwnd: HWND) {
             let _ = GetClientRect(hwnd, &mut line);
             (line.left, line.right) = (ui.px(SIDE) - 1, ui.px(SIDE));
             fill(dc, &line, c.line);
-            let video = String::from_utf16_lossy(st().path.strip_suffix(&[0]).unwrap_or(&[]));
-            let now = match current_art() {
+            let file = if ui.for_lock { own_lock() } else { st().path.clone() };
+            let file = String::from_utf16_lossy(file.strip_suffix(&[0]).unwrap_or(&[]));
+            let live = !st().screens.is_empty();
+            let now = match chosen_art(ui) {
+                _ if ui.for_lock && file.is_empty() => "Same as desktop",
                 Some(scene) => scene.name,
-                None if st().screens.is_empty() => "System wallpaper",
-                None => video.rsplit(['\\', '/']).next().unwrap_or(""),
+                None if !ui.for_lock && !live => "System wallpaper",
+                None => file.rsplit(['\\', '/']).next().unwrap_or(""),
             };
-            let state = match (st().screens.is_empty(), current_art()) {
-                (false, _) if st().paused => "Paused",
-                (false, _) => "Live",
-                (true, Some(_)) => "Still image",
-                (true, None) => "Pick one to get started",
+            let state = match (live, current_art()) {
+                _ if ui.for_lock => if reg_flag(w!("Lock")) { "Still picture" } else { "Off" },
+                (true, _) if st().paused => "Paused",
+                (true, _) => "Live",
+                (false, Some(_)) => "Still image",
+                (false, None) => "Pick one to get started",
             };
             let line = |y: i32, h: i32| (ui.px(24), ui.px(y), ui.px(SIDE - 44), ui.px(h));
-            draw_text(dc, now, line(20, 28), ui.fonts[3], c.text, false);
-            draw_text(dc, state, line(48, 20), ui.fonts[0], c.dim, false);
+            draw_text(dc, now, line(64, 28), ui.fonts[3], c.text, false);
+            draw_text(dc, state, line(92, 20), ui.fonts[0], c.dim, false);
         }
     }
     let _ = EndPaint(hwnd, &p);
@@ -345,6 +371,7 @@ unsafe fn lay_out_side() {
     let mut r = RECT::default();
     let _ = GetClientRect(ui.hwnd, &mut r);
     for (id, _, x, y, w) in BUTTONS {
+        let (x, w) = if id == 3 && ui.for_lock { (20, 192) } else { (x, w) }; // no Pause beside it
         let y = if y < 0 { r.bottom + ui.px(y) } else { ui.px(y) };
         if let Ok(button) = GetDlgItem(Some(ui.hwnd), (CONTROL + id) as i32) {
             move_to(button, (ui.px(x), y, ui.px(w), ui.px(BUTTON_HEIGHT)));
@@ -447,11 +474,16 @@ pub unsafe fn refresh() {
         // The text is not shown, but screen readers say it.
         let text = match is_on(id) {
             Some(on) => format!("{name}, {}", if on { "on" } else { "off" }),
-            None if id == 2 && st().paused => String::from("Resume"),
-            None => String::from(name),
+            None if id == if ui.for_lock { TAB_LOCK } else { TAB_DESKTOP } => format!("{name}, selected"),
+            None => String::from(label(ui, id, name)),
         };
         let _ = SetWindowTextW(button, PCWSTR(wide(&text).as_ptr()));
-        let shown = !matches!(id, 2 | 3) || live || art;
+        let shown = match id {
+            2 => !ui.for_lock && (live || art),
+            3 if ui.for_lock => !own_lock().is_empty(),
+            3 => live || art,
+            _ => true,
+        };
         let enabled = shown && (id != 2 || live);
         let _ = ShowWindow(button, if shown { SW_SHOWNA } else { SW_HIDE });
         if !enabled && GetFocus() == button {
@@ -460,6 +492,30 @@ pub unsafe fn refresh() {
         let _ = EnableWindow(button, enabled);
     }
     let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+/// Carries out a click. Unlike in the menu, it may be about the lock screen.
+unsafe fn press(id: usize) {
+    let Some(ui) = ui() else { return };
+    match id {
+        TAB_DESKTOP | TAB_LOCK => {
+            ui.for_lock = id == TAB_LOCK;
+            lay_out_side();
+        }
+        1 if ui.for_lock => {
+            if let Some(file) = ask_for_file() {
+                set_lock(&file);
+            }
+        }
+        3 if ui.for_lock => set_lock(&[]),
+        _ if ui.for_lock && id >= MENU_ART => {
+            if let Some(scene) = art::SCENES.get(id - MENU_ART) {
+                set_lock(&wide(&format!("{ART}{}", scene.name)));
+            }
+        }
+        _ => return act(id),
+    }
+    refresh();
 }
 
 pub unsafe fn open() {
@@ -498,6 +554,7 @@ pub unsafe fn open() {
         panel,
         dpi,
         dark: false,
+        for_lock: false,
         sizing: false,
         scroll: 0,
         drag: None,
@@ -536,7 +593,7 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             refresh(); // until now the old pictures were stretched
         }
         WM_GETMINMAXINFO if !is_panel => {
-            (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: ui.px(SIDE + TILE + 2 * MARGIN + 16), y: ui.px(400) };
+            (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: ui.px(SIDE + TILE + 2 * MARGIN + 16), y: ui.px(460) };
         }
         WM_DPICHANGED => {
             ui.dpi = (wp.0 & 0xFFFF) as i32;
@@ -590,7 +647,7 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 _ if id < CONTROL => {}
                 // The second of two quick clicks arrives as a double click.
-                _ if code == BN_CLICKED || code == BN_DOUBLECLICKED => act(id - CONTROL),
+                _ if code == BN_CLICKED || code == BN_DOUBLECLICKED => press(id - CONTROL),
                 // Reached with the keyboard. Not by mouse: the tile would move away from under it.
                 _ if code == BN_SETFOCUS && is_panel && GetKeyState(VK_LBUTTON.0 as i32) >= 0 => reveal(id - CONTROL - MENU_ART),
                 _ => {}

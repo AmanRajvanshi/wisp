@@ -1,9 +1,10 @@
 //! macOS backend.
 //!
 //! Video:  one hardware-decoded AVPlayer shared by a desktop-level window per screen.
-//!         A frame of it becomes the system wallpaper, which is what the lock screen shows.
 //! Static: handed to the system wallpaper, so it costs nothing while displayed.
-//! Built-in: drawn by the GPU a few times a second, over a matching still image.
+//! Built-in: drawn by the GPU a few times a second.
+//! Lock screen: always shows the system wallpaper. So that is where its picture goes, or a moving clip
+//!         (see aerial.rs), while the windows above cover it on the desktop.
 //! The window lists the wallpapers and settings; it is made when opened and freed when closed.
 //! The only timer runs while a built-in wallpaper is visible; everything else reacts to notifications.
 use std::cell::{Cell, RefCell};
@@ -30,6 +31,9 @@ macro_rules! ns {
         objc2_foundation::ns_string!($s)
     };
 }
+
+#[path = "aerial.rs"]
+mod aerial; // after `ns!`, which it uses
 
 const VIDEO: &[&str] = &["mp4", "mov", "m4v"];
 const IMAGE: &[&str] = &["jpg", "jpeg", "png", "heic", "tif", "tiff", "bmp", "gif", "webp"];
@@ -59,6 +63,8 @@ extern "C" fn power_changed(ctx: *mut c_void) {
 enum Source {
     Video { player: Retained<AVQueuePlayer>, looper: Retained<AVPlayerLooper> },
     Art(Painter),
+    /// Covers a system wallpaper that is only meant for the lock screen.
+    Picture(Retained<NSImage>),
 }
 
 struct Live {
@@ -146,24 +152,28 @@ impl Painter {
             let size = layer.drawableSize();
             let frame = art::frame(scene, dark, t, size.width as usize, size.height as usize);
             let Some(drawable) = layer.nextDrawable() else { continue };
-            let pass = MTLRenderPassDescriptor::new();
-            let target = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-            target.setTexture(Some(&drawable.texture()));
-            target.setLoadAction(MTLLoadAction::DontCare);
-            target.setStoreAction(MTLStoreAction::Store);
             let Some(commands) = self.queue.commandBuffer() else { continue };
-            let Some(encoder) = commands.renderCommandEncoderWithDescriptor(&pass) else { continue };
-            encoder.setRenderPipelineState(&self.pipeline);
-            unsafe {
-                let bytes = std::ptr::NonNull::from(&frame).cast();
-                encoder.setVertexBytes_length_atIndex(bytes, size_of::<art::Frame>(), 0);
-                encoder.setFragmentBytes_length_atIndex(bytes, size_of::<art::Frame>(), 0);
-                encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, art::COLUMNS as usize * 2 + 2);
-            }
-            encoder.endEncoding();
+            self.paint(&commands, &drawable.texture(), &frame);
             commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
             commands.commit();
         }
+    }
+
+    fn paint(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, texture: &ProtocolObject<dyn MTLTexture>, frame: &art::Frame) {
+        let pass = MTLRenderPassDescriptor::new();
+        let target = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        target.setTexture(Some(texture));
+        target.setLoadAction(MTLLoadAction::DontCare);
+        target.setStoreAction(MTLStoreAction::Store);
+        let Some(encoder) = commands.renderCommandEncoderWithDescriptor(&pass) else { return };
+        encoder.setRenderPipelineState(&self.pipeline);
+        unsafe {
+            let bytes = std::ptr::NonNull::from(frame).cast();
+            encoder.setVertexBytes_length_atIndex(bytes, size_of::<art::Frame>(), 0);
+            encoder.setFragmentBytes_length_atIndex(bytes, size_of::<art::Frame>(), 0);
+            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, art::COLUMNS as usize * 2 + 2);
+        }
+        encoder.endEncoding();
     }
 }
 
@@ -193,6 +203,8 @@ struct Ivars {
     status: RefCell<Option<Retained<NSStatusItem>>>,
     menu: RefCell<Option<Retained<NSMenu>>>, // of the status item, for right clicks
     ui: RefCell<Option<Ui>>,                 // present only while the window is open
+    for_lock: Cell<bool>,                    // the window is choosing for the lock screen
+    preparing: Cell<usize>,                  // how many pictures or clips are being made
 }
 
 // ---- window ----
@@ -204,6 +216,7 @@ const MARGIN: f64 = 20.0; // around the gallery, without the room for a ring
 
 struct Ui {
     window: Retained<NSWindow>,
+    target: Retained<NSSegmentedControl>,
     now: Retained<NSTextField>,
     state: Retained<NSTextField>,
     pause: Retained<NSButton>,
@@ -408,17 +421,37 @@ define_class!(
     impl App {
         #[unsafe(method(choose:))]
         fn choose(&self, _: Option<&AnyObject>) {
-            let mtm = self.mtm();
-            NSApplication::sharedApplication(mtm).activate_compat();
-            let panel = NSOpenPanel::openPanel(mtm);
-            let types: Vec<_> = VIDEO.iter().chain(IMAGE).map(|s| NSString::from_str(s)).collect();
-            #[allow(deprecated)]
-            panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
-            if panel.runModal() == NSModalResponseOK {
-                if let Some(path) = panel.URL().and_then(|u| u.path()) {
-                    self.apply(&path.to_string());
-                }
+            if let Some(path) = self.ask_for_file() {
+                self.apply(&path);
             }
+        }
+
+        /// The window's button, which may be about the lock screen.
+        #[unsafe(method(chooseHere:))]
+        fn choose_here(&self, _: Option<&AnyObject>) {
+            let Some(path) = self.ask_for_file() else { return };
+            if self.ivars().for_lock.get() { self.set_lock(Some(&path)) } else { self.apply(&path) }
+        }
+
+        #[unsafe(method(pickHere:))]
+        fn pick_here(&self, tile: &NSButton) {
+            if !self.ivars().for_lock.get() {
+                return unsafe { msg_send![self, pick: tile] };
+            }
+            if let Some(scene) = art::SCENES.get(tile.tag() as usize) {
+                self.set_lock(Some(&format!("{ART}{}", scene.name)));
+            }
+        }
+
+        #[unsafe(method(removeHere:))]
+        fn remove_here(&self, _: Option<&AnyObject>) {
+            if self.ivars().for_lock.get() { self.set_lock(None) } else { unsafe { msg_send![self, stop: None::<&AnyObject>] } }
+        }
+
+        #[unsafe(method(switchTarget:))]
+        fn switch_target(&self, sender: &NSSegmentedControl) {
+            self.ivars().for_lock.set(sender.selectedSegment() == 1);
+            self.refresh_window();
         }
 
         #[unsafe(method(pick:))]
@@ -434,7 +467,15 @@ define_class!(
             self.refresh_window();
         }
 
-        // Light/dark mode changed, or a Space (which has its own wallpaper) came into view.
+        // Each Space has its own wallpaper. With Aerials, all of them were set at once.
+        #[unsafe(method(spaceChanged:))]
+        fn space_changed(&self, _: &NSNotification) {
+            if !aerial::supported() {
+                self.update_still();
+            }
+        }
+
+        // Light/dark mode changed.
         #[unsafe(method(refreshArt:))]
         fn refresh_art(&self, _: &NSNotification) {
             self.update_still();
@@ -447,10 +488,12 @@ define_class!(
         /// The still image has been drawn, or could not be.
         #[unsafe(method(stillReady:))]
         fn still_ready(&self, error: Option<&NSString>) {
+            self.ivars().preparing.set(self.ivars().preparing.get().saturating_sub(1));
+            self.refresh_window();
             if let Some(e) = error {
                 eprintln!("wisp: still image: {e}");
                 self.put_back(); // rather than keep the picture of an earlier choice
-            } else if self.show_still().is_err() {
+            } else if !aerial::supported() && self.show_still().is_err() {
                 eprintln!("wisp: macOS refused the still image");
             }
         }
@@ -487,7 +530,8 @@ define_class!(
         fn stop(&self, _: Option<&AnyObject>) {
             defaults().removeObjectForKey(ns!("art"));
             self.remove_live();
-            self.put_back();
+            self.update_cover();
+            self.update_still();
             self.refresh_window();
         }
 
@@ -542,7 +586,7 @@ define_class!(
         // Refresh titles and check marks only when the menu is about to open.
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
-            let live = self.ivars().live.borrow().is_some();
+            let live = self.is_moving();
             let art = current_art().map(|s| s.name);
             for item in menu.itemArray().iter() {
                 let action = item.action();
@@ -629,8 +673,41 @@ fn current_video() -> Option<PathBuf> {
     defaults().stringForKey(ns!("video")).map(|s| PathBuf::from(s.to_string()))
 }
 
+const ART: &str = "art:"; // before the name of a built-in wallpaper, in the setting for the lock screen
+
+enum Choice {
+    Art(&'static art::Scene),
+    File(PathBuf),
+}
+
+/// What was chosen for the lock screen alone.
+fn own_lock() -> Option<Choice> {
+    let saved = defaults().stringForKey(ns!("lock"))?.to_string();
+    match saved.strip_prefix(ART) {
+        Some(name) => art::SCENES.iter().find(|s| s.name == name).map(Choice::Art),
+        None => Some(Choice::File(PathBuf::from(saved))),
+    }
+}
+
+/// What the lock screen shows; None if that is not up to Wisp.
+fn shown_lock() -> Option<Choice> {
+    own_lock().or_else(|| current_art().map(Choice::Art)).or_else(|| current_video().map(Choice::File))
+}
+
+fn extension(path: &str) -> String {
+    path.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+}
+
 fn is_dark() -> bool {
     defaults().stringForKey(ns!("AppleInterfaceStyle")).is_some_and(|s| s.to_string() == "Dark")
+}
+
+const DEFAULT: &str = "DefaultDesktop.heic";
+
+/// The user's own desktop picture, if it can be shown.
+fn previous_picture() -> Option<Retained<NSImage>> {
+    let path = defaults().stringForKey(ns!("previous"))?;
+    NSImage::initWithContentsOfFile(NSImage::alloc(), &path).filter(|i| i.isValid())
 }
 
 fn wallpaper_of(screen: &NSScreen) -> Option<PathBuf> {
@@ -644,48 +721,80 @@ fn art_dir() -> PathBuf {
 
 /// Whether a file in `art_dir` is a picture Wisp made.
 fn is_still(name: &str) -> bool {
-    name.starts_with("video-") && name.ends_with(".jpg")
+    name.starts_with("video-") && name.ends_with(".jpg") || name.starts_with("lock-")
         || name.ends_with(".bmp") && art::SCENES.iter().any(|s| name.starts_with(&format!("{}-v", s.name)))
 }
 
-/// The picture standing in for a moving wallpaper wherever only the system one shows.
+/// What goes into the system wallpaper, for the lock screen. `file` is a picture of it.
+#[derive(PartialEq)]
 enum Still {
     Art { scene: &'static str, dark: bool, w: usize, h: usize },
     Video(PathBuf),
+    Picture(PathBuf),
 }
 
 impl Still {
     /// Pictures with the same prefix may stay on disk together.
-    fn name(&self) -> std::io::Result<(String, &'static str)> {
+    fn name(&self) -> std::io::Result<(String, String)> {
         Ok(match self {
             Self::Art { scene, dark, w, h } => {
-                (format!("{scene}-v{}-{w}x{h}-", art::VERSION), if *dark { "dark.bmp" } else { "light.bmp" })
+                (format!("{scene}-v{}-{w}x{h}-", art::VERSION), String::from(if *dark { "dark.bmp" } else { "light.bmp" }))
             }
-            Self::Video(path) => {
+            Self::Video(path) | Self::Picture(path) => {
                 use std::hash::{Hash, Hasher};
                 let mut id = std::hash::DefaultHasher::new();
                 // With the date, so an edited or replaced file gets a new picture.
                 (path, std::fs::metadata(path)?.modified()?).hash(&mut id);
-                (format!("video-{:016x}", id.finish()), ".jpg")
+                match self {
+                    Self::Picture(_) => (format!("lock-{:016x}", id.finish()), format!(".{}", extension(&path.to_string_lossy()))),
+                    _ => (format!("video-{:016x}", id.finish()), String::from(".jpg")),
+                }
             }
         })
     }
 
     fn file(&self) -> std::io::Result<PathBuf> {
-        self.name().map(|(prefix, suffix)| art_dir().join(prefix + suffix))
+        self.name().map(|(prefix, suffix)| art_dir().join(prefix + &suffix))
     }
 
     fn is_current(&self) -> bool {
-        match self {
-            Self::Art { scene, .. } => current_art().is_some_and(|s| s.name == *scene),
-            Self::Video(path) => current_art().is_none() && current_video().as_ref() == Some(path),
+        match (self, shown_lock()) {
+            (Self::Art { scene, dark, .. }, Some(Choice::Art(s))) => s.name == *scene && is_dark() == *dark,
+            (Self::Video(path) | Self::Picture(path), Some(Choice::File(p))) => p == *path,
+            _ => false,
         }
+    }
+
+    /// Makes the file that is needed and, where Aerials exist, shows it.
+    fn prepare(&self) -> std::io::Result<()> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock();
+        if !aerial::supported() {
+            return self.make();
+        }
+        let wanted = || self.is_current();
+        let title = match self {
+            Self::Art { scene, .. } => Some(scene.to_string()),
+            Self::Video(path) => path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+            Self::Picture(_) => None,
+        };
+        if let Some(name) = title {
+            let moving = match aerial::make(self, &wanted) {
+                Ok(Some(id)) => aerial::show(&aerial::Choice::Clip { id, name }, &wanted),
+                Ok(None) => return Ok(()), // another choice was made meanwhile
+                Err(e) => Err(e),
+            };
+            match moving {
+                Ok(()) => return Ok(()),
+                Err(e) => eprintln!("wisp: moving lock screen: {e}"), // a still picture has to do
+            }
+        }
+        self.make()?;
+        aerial::show(&aerial::Choice::Picture(self.file()?), &wanted)
     }
 
     /// Makes the image file unless it exists. Only the current choice stays on disk.
     fn make(&self) -> std::io::Result<()> {
-        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = ONE_AT_A_TIME.lock();
         let (dir, (prefix, _), file) = (art_dir(), self.name()?, self.file()?);
         if file.exists() || !self.is_current() {
             return Ok(());
@@ -704,6 +813,7 @@ impl Still {
                 result?;
             }
             Self::Video(path) => std::fs::write(&part, video_frame(path)?)?,
+            Self::Picture(path) => drop(std::fs::copy(path, &part)?),
         }
         if !self.is_current() {
             return std::fs::remove_file(&part);
@@ -813,6 +923,13 @@ fn make_windows(source: &mut Source, mtm: MainThreadMarker) -> Vec<Retained<NSWi
                     layer.into_super()
                 }
                 Source::Art(painter) => painter.add_layer(&screen),
+                Source::Picture(image) => {
+                    let layer = CALayer::new();
+                    layer.setContents(Some(image));
+                    layer.setContentsGravity(ns!("resizeAspectFill"));
+                    layer.setMasksToBounds(true);
+                    layer
+                }
             };
             let view = window.contentView().unwrap();
             view.setLayer(Some(&layer)); // layer-hosting: no extra backing store
@@ -862,6 +979,8 @@ impl App {
             status: RefCell::default(),
             menu: RefCell::default(),
             ui: RefCell::default(),
+            for_lock: Cell::new(false),
+            preparing: Cell::new(0),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -933,10 +1052,19 @@ impl App {
             label
         };
         let now = label(19.0, true);
-        place(&now, 18.0, 48.0, SIDE - 36.0, 25.0);
+        let target = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &NSArray::from_slice(&[ns!("Desktop"), ns!("Lock Screen")]), NSSegmentSwitchTracking::SelectOne, me, Some(sel!(switchTarget:)), mtm)
+        };
+        target.setSelectedSegment(self.ivars().for_lock.get() as isize);
+        for i in 0..2 {
+            target.setWidth_forSegment((SIDE - 48.0) / 2.0, i);
+        }
+        place(&target, 20.0, 46.0, SIDE - 40.0, 24.0);
+        place(&now, 18.0, 84.0, SIDE - 36.0, 25.0);
         let state = label(12.0, false);
         state.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        place(&state, 18.0, 74.0, SIDE - 36.0, 17.0);
+        place(&state, 18.0, 110.0, SIDE - 36.0, 17.0);
         let button = |title: &NSString, action: Sel, target: Option<&AnyObject>, plain: bool| {
             let button = FlatButton::alloc(mtm).set_ivars(plain);
             let button: Retained<FlatButton> = unsafe { msg_send![super(button), initWithFrame: NSRect::ZERO] };
@@ -948,12 +1076,12 @@ impl App {
             }
             button.into_super()
         };
-        let choose = button(ns!("Choose File…"), sel!(choose:), me, false);
-        place(&choose, 20.0, 108.0, SIDE - 40.0, 30.0);
+        let choose = button(ns!("Choose File…"), sel!(chooseHere:), me, false);
+        place(&choose, 20.0, 142.0, SIDE - 40.0, 30.0);
         let pause = button(ns!("Pause"), sel!(togglePause:), me, false);
-        place(&pause, 20.0, 146.0, 92.0, 30.0);
-        let remove = button(ns!("Remove"), sel!(stop:), me, false);
-        place(&remove, 120.0, 146.0, 92.0, 30.0);
+        place(&pause, 20.0, 180.0, 92.0, 30.0);
+        let remove = button(ns!("Remove"), sel!(removeHere:), me, false);
+        place(&remove, 120.0, 180.0, 92.0, 30.0);
         let quit = button(ns!("Quit Wisp"), sel!(terminate:), None, true);
         place(&quit, 20.0, -50.0, SIDE - 40.0, 30.0);
         let switch = |title: &NSString, action: Sel, y: f64| -> Retained<NSControl> {
@@ -976,8 +1104,8 @@ impl App {
             place(&switch, SIDE - 20.0 - fit.width, y + (22.0 - fit.height) / 2.0, fit.width, fit.height);
             switch.into_super()
         };
-        let battery = switch(ns!("Pause on Battery"), sel!(toggleBattery:), 206.0);
-        let login = switch(ns!("Start at Login"), sel!(toggleLogin:), 240.0);
+        let battery = switch(ns!("Pause on Battery"), sel!(toggleBattery:), 236.0);
+        let login = switch(ns!("Start at Login"), sel!(toggleLogin:), 270.0);
 
         // Wallpapers on the right.
         let mut tiles = Vec::new();
@@ -1000,7 +1128,7 @@ impl App {
                         tile.setTag(i as isize);
                         unsafe {
                             tile.setTarget(me);
-                            tile.setAction(Some(sel!(pick:)));
+                            tile.setAction(Some(sel!(pickHere:)));
                         }
                         tile
                     })
@@ -1026,27 +1154,60 @@ impl App {
         gallery.setFrameSize(scroll.contentSize());
         scroll.setDocumentView(Some(&gallery));
         content.addSubview(&scroll);
-        Ui { window, now, state, pause, remove, battery, login, tiles }
+        Ui { window, target, now, state, pause, remove, battery, login, tiles }
     }
 
     /// Makes the open window, if there is one, show the present choices.
     fn refresh_window(&self) {
         let ui = self.ivars().ui.borrow();
         let Some(ui) = ui.as_ref() else { return };
-        let live = self.ivars().live.borrow().is_some();
-        let art = current_art().map(|s| s.name);
-        let video = current_video().filter(|_| live).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
-        ui.now.setStringValue(&NSString::from_str(art.or(video.as_deref()).unwrap_or("System wallpaper")));
-        ui.pause.setTitle(if self.ivars().paused.get() { ns!("Resume") } else { ns!("Pause") });
-        ui.pause.setEnabled(live);
-        ui.state.setStringValue(match (live, art) {
-            (true, _) if self.ivars().paused.get() => ns!("Paused"),
-            (true, _) => ns!("Live"),
-            (false, Some(_)) => ns!("Still image"),
-            (false, None) => ns!("Pick one to get started"),
-        });
-        for button in [&ui.pause, &ui.remove] {
-            button.setHidden(!live && art.is_none());
+        let lock = self.ivars().for_lock.get();
+        ui.target.setSelectedSegment(lock as isize);
+        let live = self.is_moving();
+        let file_name = |p: PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut art = current_art().map(|s| s.name);
+        // The buttons share a row on the desktop's page; the lock screen has only the second.
+        let row = ui.pause.frame();
+        ui.remove.setFrame(NSRect::new(
+            NSPoint::new(if lock { row.origin.x } else { row.origin.x + 100.0 }, row.origin.y),
+            NSSize::new(if lock { SIDE - 40.0 } else { row.size.width }, row.size.height),
+        ));
+        if lock {
+            let (own, shown) = (own_lock(), shown_lock());
+            art = shown.as_ref().and_then(|c| if let Choice::Art(s) = c { Some(s.name) } else { None });
+            let moves = match &shown {
+                Some(Choice::File(p)) => VIDEO.contains(&extension(&p.to_string_lossy()).as_str()),
+                other => other.is_some(),
+            };
+            ui.now.setStringValue(&NSString::from_str(&match own {
+                Some(Choice::Art(s)) => s.name.to_string(),
+                Some(Choice::File(ref p)) => file_name(p.clone()).unwrap_or_default(),
+                None => String::from("Same as Desktop"),
+            }));
+            ui.state.setStringValue(match (moves, &shown) {
+                _ if self.ivars().preparing.get() > 0 => ns!("Getting ready…"),
+                (_, None) => ns!("Your system wallpaper"),
+                (true, _) if aerial::supported() => ns!("Moves while locked"),
+                _ => ns!("Still picture"),
+            });
+            ui.remove.setTitle(ns!("Same as Desktop"));
+            ui.pause.setHidden(true);
+            ui.remove.setHidden(own.is_none());
+        } else {
+            let video = current_video().filter(|_| live).and_then(file_name);
+            ui.now.setStringValue(&NSString::from_str(art.or(video.as_deref()).unwrap_or("System wallpaper")));
+            ui.pause.setTitle(if self.ivars().paused.get() { ns!("Resume") } else { ns!("Pause") });
+            ui.pause.setEnabled(live);
+            ui.state.setStringValue(match (live, art) {
+                (true, _) if self.ivars().paused.get() => ns!("Paused"),
+                (true, _) => ns!("Live"),
+                (false, Some(_)) => ns!("Still image"),
+                (false, None) => ns!("Pick one to get started"),
+            });
+            ui.remove.setTitle(ns!("Remove"));
+            for button in [&ui.pause, &ui.remove] {
+                button.setHidden(!live && art.is_none());
+            }
         }
         for (switch, on) in [(&ui.battery, defaults().boolForKey(ns!("battery"))), (&ui.login, login_plist().exists())] {
             let _: () = unsafe { msg_send![&**switch, setState: on as isize] };
@@ -1063,6 +1224,58 @@ impl App {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(text));
         alert.runModal();
+    }
+
+    fn ask_for_file(&self) -> Option<String> {
+        let mtm = self.mtm();
+        NSApplication::sharedApplication(mtm).activate_compat();
+        let panel = NSOpenPanel::openPanel(mtm);
+        let types: Vec<_> = VIDEO.iter().chain(IMAGE).map(|s| NSString::from_str(s)).collect();
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        Some(panel.URL()?.path()?.to_string())
+    }
+
+    /// Whether the desktop shows a moving wallpaper of Wisp.
+    fn is_moving(&self) -> bool {
+        self.ivars().live.borrow().as_ref().is_some_and(|l| !matches!(l.source, Source::Picture(_)))
+    }
+
+    /// `choice` is `ART` and a name, or a path. None makes the lock screen follow the desktop again.
+    fn set_lock(&self, choice: Option<&str>) {
+        if let Some(choice) = choice {
+            if !self.is_moving() && own_lock().is_none() {
+                // The desktop is about to be covered with the present picture, so that has to be one.
+                let now = NSScreen::mainScreen(self.mtm()).and_then(|s| wallpaper_of(&s));
+                self.save_previous();
+                if now.is_none_or(|p| p.ends_with(DEFAULT)) || previous_picture().is_none() {
+                    self.refresh_window();
+                    return self.alert("Choose a wallpaper for the desktop first. macOS keeps only one for both, so Wisp can tell them apart only if it shows the one on the desktop.");
+                }
+            }
+            unsafe { defaults().setObject_forKey(Some(&NSString::from_str(choice)), ns!("lock")) };
+        } else {
+            defaults().removeObjectForKey(ns!("lock"));
+        }
+        self.update_cover();
+        self.update_still();
+        self.refresh_window();
+    }
+
+    /// Keeps the lock screen's own wallpaper off a desktop where nothing of Wisp moves.
+    fn update_cover(&self) {
+        if self.is_moving() {
+            return;
+        }
+        let cover = own_lock().and_then(|_| previous_picture()).map(|image| {
+            let mut source = Source::Picture(image);
+            let windows = make_windows(&mut source, self.mtm());
+            Live { source, windows }
+        });
+        self.set_live(cover);
     }
 
     /// Starts moving the chosen built-in wallpaper, if there is one.
@@ -1144,21 +1357,25 @@ impl App {
             .max_by_key(|(w, h)| w * h)
     }
 
-    /// The still image that belongs to the current choice; none for a plain image.
+    /// What belongs in the system wallpaper; none if it is left to the user.
     fn wanted_still(&self) -> Option<Still> {
-        if let Some(scene) = current_art() {
-            let (w, h) = self.still_size()?;
-            return Some(Still::Art { scene: scene.name, dark: is_dark(), w, h });
+        match shown_lock()? {
+            Choice::Art(scene) => {
+                let (w, h) = self.still_size()?;
+                Some(Still::Art { scene: scene.name, dark: is_dark(), w, h })
+            }
+            Choice::File(path) if VIDEO.contains(&extension(&path.to_string_lossy()).as_str()) => Some(Still::Video(path)),
+            Choice::File(path) => Some(Still::Picture(path)),
         }
-        current_video().map(Still::Video)
     }
 
-    /// Makes the still image if needed, on another thread because it takes a moment, then shows it.
+    /// Makes the still image or clip if needed, on another thread because it takes a moment, then shows it.
     fn update_still(&self) {
         let Some(still) = self.wanted_still() else { return self.put_back() };
+        self.ivars().preparing.set(self.ivars().preparing.get() + 1);
         let me = self as *const Self as usize; // the app object lives until the process exits
         std::thread::spawn(move || {
-            let error = objc2::rc::autoreleasepool(|_| still.make()).err().map(|e| NSString::from_str(&e.to_string()));
+            let error = objc2::rc::autoreleasepool(|_| still.prepare()).err().map(|e| NSString::from_str(&e.to_string()));
             unsafe {
                 let me = &*(me as *const AnyObject);
                 let _: () = msg_send![me, performSelectorOnMainThread: sel!(stillReady:), withObject: error.as_deref(), waitUntilDone: false];
@@ -1204,7 +1421,8 @@ impl App {
     /// Remembers the user's own wallpaper before covering it.
     fn save_previous(&self) {
         let Some(now) = NSScreen::mainScreen(self.mtm()).and_then(|s| wallpaper_of(&s)) else { return };
-        if !now.starts_with(art_dir()) {
+        // macOS names its default picture while an Aerial shows, such as Wisp's own.
+        if !now.starts_with(art_dir()) && !(now.ends_with(DEFAULT) && aerial::supported() && aerial::active()) {
             unsafe { defaults().setObject_forKey(Some(&NSString::from_str(&now.to_string_lossy())), ns!("previous")) };
         }
     }
@@ -1212,6 +1430,15 @@ impl App {
     /// Replaces Wisp's own still images, and only those, with the wallpaper from before them.
     /// Each Space has its own wallpaper, so this also runs when another one comes into view.
     fn put_back(&self) {
+        if aerial::supported() {
+            if aerial::active() {
+                let old = defaults().stringForKey(ns!("previous")).map(|s| PathBuf::from(s.to_string()));
+                if let Err(e) = aerial::restore(old.as_deref()) {
+                    eprintln!("wisp: earlier wallpaper: {e}");
+                }
+            }
+            return;
+        }
         let Some(old) = defaults().stringForKey(ns!("previous")).map(|s| PathBuf::from(s.to_string())) else { return };
         if old.exists() {
             let _ = self.set_wallpaper(&old, |now| now.starts_with(art_dir()));
@@ -1233,12 +1460,17 @@ impl App {
                 None => self.alert("macOS cannot play this video. Try an H.264 or HEVC .mp4 or .mov file."),
             }
         } else if IMAGE.contains(&ext.as_str()) {
-            if self.set_wallpaper(Path::new(path), |_| true).is_err() {
+            // Wisp shows it, or puts it in place of its own pictures, if the system wallpaper is in use.
+            let ours = own_lock().is_some() || aerial::supported() && aerial::active();
+            if !ours && self.set_wallpaper(Path::new(path), |_| true).is_err() {
                 return self.alert("macOS could not set this image as the wallpaper.");
             }
-            self.save_previous(); // for other Spaces that still show Wisp's picture
+            unsafe { defaults().setObject_forKey(Some(&NSString::from_str(path)), ns!("previous")) };
+            aerial::forget_before();
             defaults().removeObjectForKey(ns!("art"));
             self.remove_live();
+            self.update_cover();
+            self.update_still();
         } else {
             self.alert("This file type is not supported.");
         }
@@ -1259,6 +1491,7 @@ impl App {
         if iv.playing.replace(play) != play {
             match &live.source {
                 Source::Video { player, .. } => unsafe { if play { player.play() } else { player.pause() } },
+                Source::Picture(_) => {}
                 Source::Art(_) => {
                     self.ivars().ticker.take();
                     if play {
@@ -1360,7 +1593,7 @@ impl App {
             nc.addObserver_selector_name_object(self, sel!(screensChanged:), Some(NSApplicationDidChangeScreenParametersNotification), None);
             ws.addObserver_selector_name_object(self, sel!(screensSlept:), Some(NSWorkspaceScreensDidSleepNotification), None);
             ws.addObserver_selector_name_object(self, sel!(screensWoke:), Some(NSWorkspaceScreensDidWakeNotification), None);
-            ws.addObserver_selector_name_object(self, sel!(refreshArt:), Some(NSWorkspaceActiveSpaceDidChangeNotification), None);
+            ws.addObserver_selector_name_object(self, sel!(spaceChanged:), Some(NSWorkspaceActiveSpaceDidChangeNotification), None);
             // Immediately: by default these wait until the app is active, which a menu bar app rarely is.
             NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object_suspensionBehavior(
                 self, sel!(refreshArt:), Some(ns!("AppleInterfaceThemeChangedNotification")), None,
@@ -1398,6 +1631,7 @@ pub fn run() {
                     app.apply(&p);
                 }
             }
+            app.update_cover();
             if !std::env::args().any(|a| a == BACKGROUND) {
                 app.open_window();
             }

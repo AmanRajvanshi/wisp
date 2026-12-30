@@ -26,8 +26,9 @@
 ## Why Wisp
 
 - **Tiny.** The Windows app is a single file of about 120 KB. The Mac app is about 1 MB. Neither bundles a browser or a video player; they use what the system already has.
-- **Light on power.** The graphics chip does the drawing, and motion stops when a window covers the desktop, the screen is locked or the display is off. It can also pause on battery.
+- **Light on power.** The graphics chip does the drawing, and motion on the desktop stops when a window covers it, the screen is locked or the display is off. It can also pause on battery.
 - **Follows light and dark mode.** Every built-in wallpaper has both versions and fades from one to the other.
+- **A lock screen of its own.** Show the same wallpaper there or a different one. On macOS 26 and later it moves.
 - **Your own files too.** Play a video behind your icons, always muted and looping, or set a picture.
 - **Stays out of the way.** It lives in the menu bar or tray and can start when you sign in.
 
@@ -68,12 +69,27 @@ Open Wisp, or click its icon in the menu bar or tray, and pick a wallpaper. Righ
   <img src="docs/windows-dark.webp" alt="The Wisp window on Windows in dark mode" width="820">
 </p>
 
+### Lock screen
+
+Switch from **Desktop** to **Lock Screen** at the top left of the window, then pick a wallpaper or choose a file. **Same as Desktop** undoes that.
+
+| | What the lock screen shows |
+|---|---|
+| **macOS 26 or later** | A moving wallpaper. The first time, Wisp needs a few seconds to prepare it. Videos are used up to their first minute |
+| **Older macOS** | A still picture |
+| **Windows** | A still picture, because Windows allows no motion there. Turn on **Moving screen saver** to have the wallpaper move before that: it starts when the PC is idle, or from Wisp's tray menu, and Windows asks you to sign in when it ends |
+
+On a Mac, the lock screen always shows the system wallpaper. So Wisp puts your lock screen there and draws the desktop over it. If you quit Wisp, you see the lock screen's wallpaper on the desktop too; choose **Same as Desktop** and **Remove** first to get your earlier wallpaper back. Apple offers no official way to add a moving one, so a macOS update may turn it into a still picture.
+
+### Settings
+
 | Setting | What it does |
 |---|---|
 | Choose file | Uses your own video or picture |
 | Pause on battery | Stops the motion while unplugged |
 | Start at login / Start with Windows | Opens Wisp in the background when you sign in. On by default |
-| Show on lock screen (Windows) | Puts a still of the wallpaper on the lock screen. On a Mac the lock screen follows by itself |
+| Show on lock screen (Windows) | Puts the wallpaper on the lock screen |
+| Moving screen saver (Windows) | Shows the lock screen's wallpaper, moving, when the PC is idle |
 
 | | Videos | Pictures |
 |---|---|---|
@@ -103,7 +119,9 @@ The results go to `dist/`.
 | [`src/art.rs`](src/art.rs) | The wallpapers: a few soft shapes each, and how they move |
 | [`src/art.shader`](src/art.shader) | The shader that draws them on both systems |
 | [`src/mac.rs`](src/mac.rs) | The Mac app: AppKit, Metal and AVFoundation |
+| [`src/aerial.rs`](src/aerial.rs) | The moving lock screen on macOS |
 | [`src/win.rs`](src/win.rs) | The Windows app: Win32, Direct3D 11 and Media Foundation |
 | [`src/window.rs`](src/window.rs) | The Windows app's window |
+| [`src/saver.rs`](src/saver.rs) | The Windows screen saver |
 
 To add a wallpaper, add a `Scene` to `SCENES` in `src/art.rs` and raise the count in its type. Both apps pick it up.
