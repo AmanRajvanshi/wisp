@@ -4,6 +4,7 @@
 //!         A frame of it becomes the system wallpaper, which is what the lock screen shows.
 //! Static: handed to the system wallpaper, so it costs nothing while displayed.
 //! Built-in: drawn by the GPU a few times a second, over a matching still image.
+//! The window lists the wallpapers and settings; it is made when opened and freed when closed.
 //! The only timer runs while a built-in wallpaper is visible; everything else reacts to notifications.
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -32,6 +33,7 @@ macro_rules! ns {
 
 const VIDEO: &[&str] = &["mp4", "mov", "m4v"];
 const IMAGE: &[&str] = &["jpg", "jpeg", "png", "heic", "tif", "tiff", "bmp", "gif", "webp"];
+const BACKGROUND: &str = "--background"; // started at login, so without the window
 const DESKTOP_LEVEL: isize = i32::MIN as isize + 25; // kCGDesktopWindowLevel: above the wallpaper, below icons
 
 #[link(name = "IOKit", kind = "framework")]
@@ -181,7 +183,7 @@ impl Drop for Ticker {
 }
 
 struct Ivars {
-    ticker: RefCell<Option<Ticker>>, // present only while something moves
+    ticker: RefCell<Option<Ticker>>, // present only while a built-in wallpaper plays
     last_frame: Cell<Option<Instant>>,
     motion: RefCell<art::Motion>,
     live: RefCell<Option<Live>>,
@@ -189,7 +191,210 @@ struct Ivars {
     asleep: Cell<bool>,
     playing: Cell<bool>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
+    menu: RefCell<Option<Retained<NSMenu>>>, // of the status item, for right clicks
+    ui: RefCell<Option<Ui>>,                 // present only while the window is open
 }
+
+// ---- window ----
+
+const SIDE: f64 = 232.0; // width of the settings
+const TILE: f64 = 200.0; // least width; tiles grow to fill the row
+const GAP: f64 = 12.0;
+const MARGIN: f64 = 20.0; // around the gallery, without the room for a ring
+
+struct Ui {
+    window: Retained<NSWindow>,
+    now: Retained<NSTextField>,
+    state: Retained<NSTextField>,
+    pause: Retained<NSButton>,
+    remove: Retained<NSButton>,
+    battery: Retained<NSControl>, // a switch, or a check box before macOS 10.15
+    login: Retained<NSControl>,
+    tiles: Vec<Retained<Tile>>,
+}
+
+/// A small picture of a scene, made when it first scrolls into view and again for another mode or size.
+struct Preview {
+    dark: bool,
+    pixels: (usize, usize),
+    image: Retained<NSImage>,
+}
+
+define_class!(
+    /// A button showing one built-in wallpaper; its tag is the index of the scene, its state whether it is in use.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WispTile"]
+    #[ivars = RefCell<Option<Preview>>]
+    struct Tile;
+
+    impl Tile {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            let Some(scene) = art::SCENES.get(self.tag() as usize) else { return };
+            let picture = self.picture_rect();
+            let ring = NSRect::new(NSPoint::ZERO, NSSize::new(picture.size.width + 8.0, picture.size.height + 8.0));
+            let scale = self.window().map_or(2.0, |w| w.backingScaleFactor());
+            let pixels = ((picture.size.width * scale) as usize, (picture.size.height * scale) as usize);
+            let dark = is_dark();
+            let mut preview = self.ivars().borrow_mut();
+            if !preview.as_ref().is_some_and(|p| p.dark == dark && (p.pixels == pixels || self.inLiveResize())) {
+                let mut bmp = Vec::new();
+                art::draw(scene, dark, 0.0, pixels.0, pixels.1, &mut |row| {
+                    bmp.extend_from_slice(row);
+                    true
+                });
+                *preview = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&bmp)).map(|image| Preview { dark, pixels, image });
+            }
+            let chosen = self.state() == NSControlStateValueOn;
+            if let Some(p) = preview.as_ref() {
+                NSGraphicsContext::saveGraphicsState_class();
+                rounded(picture, 8.0).addClip();
+                p.image.drawInRect(picture);
+                if self.isHighlighted() {
+                    NSColor::colorWithWhite_alpha(0.0, 0.25).setFill();
+                    NSBezierPath::fillRect(picture);
+                }
+                NSGraphicsContext::restoreGraphicsState_class();
+            }
+            if chosen {
+                accent().setStroke();
+                let ring = rounded(NSRect::new(NSPoint::new(1.0, 1.0), NSSize::new(ring.size.width - 2.0, ring.size.height - 2.0)), 11.0);
+                ring.setLineWidth(2.0);
+                ring.stroke();
+            }
+            let font = if chosen { NSFont::boldSystemFontOfSize(12.0) } else { NSFont::systemFontOfSize(12.0) };
+            let color = if chosen { NSColor::labelColor() } else { NSColor::secondaryLabelColor() };
+            let name = NSString::from_str(scene.name);
+            unsafe {
+                let look = NSDictionary::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[font.as_ref() as &AnyObject, color.as_ref()],
+                );
+                name.drawAtPoint_withAttributes(NSPoint::new(4.0, ring.size.height + 2.0), Some(&look));
+            }
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) {
+            rounded(self.picture_rect(), 8.0).fill();
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect {
+            self.picture_rect()
+        }
+    }
+);
+
+impl Tile {
+    /// Leaves room for the ring around it and the name below.
+    fn picture_rect(&self) -> NSRect {
+        let size = self.bounds().size;
+        NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(size.width - 8.0, size.height - 32.0))
+    }
+}
+
+define_class!(
+    /// A flat button. The plain kind is just its title until pressed.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WispButton"]
+    #[ivars = bool]
+    struct FlatButton;
+
+    impl FlatButton {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            let (all, plain, pressed) = (self.bounds(), *self.ivars(), self.isHighlighted());
+            if pressed || !plain {
+                NSColor::labelColor().colorWithAlphaComponent(if pressed { 0.18 } else { 0.08 }).setFill();
+                rounded(all, 6.0).fill();
+            }
+            let color = match (self.isEnabled(), plain) {
+                (false, _) => NSColor::tertiaryLabelColor(),
+                (_, true) => NSColor::secondaryLabelColor(),
+                _ => NSColor::labelColor(),
+            };
+            let font = NSFont::systemFontOfSize(13.0);
+            let title = self.title();
+            unsafe {
+                let look = NSDictionary::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[font.as_ref() as &AnyObject, color.as_ref()],
+                );
+                let size = title.sizeWithAttributes(Some(&look));
+                let at = NSPoint::new((all.size.width - size.width) / 2.0, ((all.size.height - size.height) / 2.0).round());
+                title.drawAtPoint_withAttributes(at, Some(&look));
+            }
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) {
+            rounded(self.bounds(), 6.0).fill();
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect {
+            self.bounds()
+        }
+    }
+);
+
+fn rounded(r: NSRect, radius: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius)
+}
+
+fn accent() -> Retained<NSColor> {
+    #[allow(deprecated)]
+    if objc2::available!(macos = 10.14) { NSColor::controlAccentColor() } else { NSColor::alternateSelectedControlColor() }
+}
+
+define_class!(
+    /// The scrolling part: a heading and rows of tiles for each group. As wide as the window allows.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WispGallery"]
+    #[ivars = Vec<(Retained<NSTextField>, Vec<Retained<Tile>>)>]
+    struct Gallery;
+
+    impl Gallery {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            let room = size.width - 2.0 * MARGIN;
+            let columns = ((room + GAP) / (TILE + GAP)).floor().max(1.0);
+            let width = ((room + GAP) / columns - GAP).floor();
+            let height = ((width - 8.0) * 0.625).floor() + 32.0;
+            let mut y = 8.0;
+            for (heading, tiles) in self.ivars() {
+                heading.setFrameOrigin(NSPoint::new(MARGIN + 2.0, y)); // 2 more inside the label
+                y += 30.0;
+                for (i, tile) in tiles.iter().enumerate() {
+                    let (row, column) = ((i / columns as usize) as f64, (i % columns as usize) as f64);
+                    tile.setFrame(NSRect::new(
+                        NSPoint::new(MARGIN + column * (width + GAP), y + row * (height + 8.0)),
+                        NSSize::new(width, height),
+                    ));
+                }
+                y += tiles.len().div_ceil(columns as usize) as f64 * (height + 8.0) + 10.0;
+            }
+            let _: () = unsafe { msg_send![super(self), setFrameSize: NSSize::new(size.width, y)] };
+        }
+
+        #[unsafe(method(viewDidEndLiveResize))]
+        fn resized(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
+            for tile in self.ivars().iter().flat_map(|(_, tiles)| tiles) {
+                NSView::setNeedsDisplay(tile, true); // until now the old pictures were stretched
+            }
+        }
+    }
+);
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -217,24 +422,25 @@ define_class!(
         }
 
         #[unsafe(method(pick:))]
-        fn pick(&self, item: &NSMenuItem) {
-            let Some(scene) = art::SCENES.get(item.tag() as usize) else { return };
+        fn pick(&self, sender: &AnyObject) {
+            let tag: isize = unsafe { msg_send![sender, tag] }; // a menu item or a tile
+            let Some(scene) = art::SCENES.get(tag as usize) else { return };
             self.save_previous();
             unsafe { defaults().setObject_forKey(Some(&NSString::from_str(scene.name)), ns!("art")) };
             self.remove_live();
             self.ivars().paused.set(false);
             self.start_art(); // first, so the choice shows at once
             self.update_still();
+            self.refresh_window();
         }
 
         // Light/dark mode changed, or a Space (which has its own wallpaper) came into view.
         #[unsafe(method(refreshArt:))]
         fn refresh_art(&self, _: &NSNotification) {
             self.update_still();
-            if self.ivars().playing.get() {
-                self.wake();
-            } else {
-                self.draw_now();
+            self.refresh_window();
+            if !self.ivars().playing.get() {
+                self.draw_now(); // otherwise the next frames fade to the new colours
             }
         }
 
@@ -249,22 +455,16 @@ define_class!(
             }
         }
 
-        #[unsafe(method(appActivated:))]
-        fn app_activated(&self, _: &NSNotification) {
-            self.look();
-        }
-
         #[unsafe(method(tick:))]
         fn tick(&self, _: &AnyObject) {
-            if !self.draw_frame() {
-                self.ivars().ticker.take();
-            }
+            self.draw_frame();
         }
 
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _: Option<&AnyObject>) {
             self.ivars().paused.set(!self.ivars().paused.get());
             self.sync();
+            self.refresh_window();
         }
 
         #[unsafe(method(toggleBattery:))]
@@ -272,6 +472,7 @@ define_class!(
             let d = defaults();
             d.setBool_forKey(!d.boolForKey(ns!("battery")), ns!("battery"));
             self.sync();
+            self.refresh_window();
         }
 
         #[unsafe(method(toggleLogin:))]
@@ -279,6 +480,7 @@ define_class!(
             if let Err(e) = set_login(!login_plist().exists()) {
                 self.alert(&format!("Could not change the login setting: {e}"));
             }
+            self.refresh_window();
         }
 
         #[unsafe(method(stop:))]
@@ -286,6 +488,55 @@ define_class!(
             defaults().removeObjectForKey(ns!("art"));
             self.remove_live();
             self.put_back();
+            self.refresh_window();
+        }
+
+        #[unsafe(method(openWindow:))]
+        fn open_window_action(&self, _: Option<&AnyObject>) {
+            self.open_window();
+        }
+
+        /// A click opens the window; a right click, or one with Control held, opens the menu.
+        #[unsafe(method(statusClicked:))]
+        fn status_clicked(&self, _: Option<&AnyObject>) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            let menu = event.is_some_and(|e| {
+                e.r#type() == NSEventType::RightMouseUp || e.modifierFlags().contains(NSEventModifierFlags::Control)
+            });
+            if !menu {
+                return self.open_window();
+            }
+            let status = self.ivars().status.borrow().clone();
+            let Some(status) = status else { return };
+            // With a menu attached, a click shows it, and returns once it closes.
+            status.setMenu(self.ivars().menu.borrow().as_deref());
+            if let Some(button) = status.button(self.mtm()) {
+                unsafe { button.performClick(None) };
+            }
+            status.setMenu(None);
+        }
+
+        /// The app was opened again, from Finder or Launchpad, while running.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopened(&self, _: &AnyObject, _: bool) -> bool {
+            self.open_window();
+            false
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _: &NSNotification) {
+            // Afterwards, because the window is still in use here.
+            let _: () = unsafe {
+                msg_send![self, performSelectorOnMainThread: sel!(discardWindow:), withObject: None::<&AnyObject>, waitUntilDone: false]
+            };
+        }
+
+        #[unsafe(method(discardWindow:))]
+        fn discard_window(&self, _: Option<&AnyObject>) {
+            let open = self.ivars().ui.borrow().as_ref().is_some_and(|ui| ui.window.isVisible() || ui.window.isMiniaturized());
+            if !open {
+                self.ivars().ui.take();
+            }
         }
 
         // Refresh titles and check marks only when the menu is about to open.
@@ -341,6 +592,9 @@ define_class!(
                 live.windows = make_windows(&mut live.source, self.mtm());
             }
             self.sync();
+            if self.ivars().ticker.take().is_some() {
+                self.wake(); // the old one may belong to a screen that is gone
+            }
             self.update_still();
             self.draw_now();
         }
@@ -496,6 +750,10 @@ fn set_login(on: bool) -> std::io::Result<()> {
         return std::fs::remove_file(plist);
     }
     let exe = std::env::current_exe()?.display().to_string();
+    if exe.contains("/AppTranslocation/") {
+        // macOS runs a fresh download from a temporary copy that is gone after a restart.
+        return Err(std::io::Error::other("move Wisp to the Applications folder and open it again."));
+    }
     let exe = exe.replace('&', "&amp;").replace('<', "&lt;");
     std::fs::create_dir_all(plist.parent().unwrap())?;
     std::fs::write(
@@ -503,10 +761,23 @@ fn set_login(on: bool) -> std::io::Result<()> {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
              <key>Label</key><string>app.wisp</string>\
-             <key>ProgramArguments</key><array><string>{exe}</string></array>\
+             <key>ProgramArguments</key><array><string>{exe}</string><string>{BACKGROUND}</string></array>\
              <key>RunAtLoad</key><true/></dict></plist>\n"
         ),
     )
+}
+
+/// Starting at login is on until the user switches it off. Later launches only update the path, in
+/// case the app was moved.
+fn init_login() {
+    let in_app = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if !in_app || !login_plist().exists() && defaults().boolForKey(ns!("loginSet")) {
+        return;
+    }
+    match set_login(true) {
+        Ok(()) => defaults().setBool_forKey(true, ns!("loginSet")),
+        Err(e) => eprintln!("wisp: start at login: {e}"), // tried again next time
+    }
 }
 
 fn make_windows(source: &mut Source, mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
@@ -589,8 +860,201 @@ impl App {
             asleep: Cell::new(false),
             playing: Cell::new(false),
             status: RefCell::default(),
+            menu: RefCell::default(),
+            ui: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn open_window(&self) {
+        if self.ivars().ui.borrow().is_none() {
+            let ui = self.make_window();
+            *self.ivars().ui.borrow_mut() = Some(ui);
+            self.refresh_window();
+            if let Some(ui) = self.ivars().ui.borrow().as_ref() {
+                if let Some(tile) = ui.tiles.iter().find(|t| t.state() == NSControlStateValueOn) {
+                    let r = tile.bounds();
+                    // With some of what surrounds it.
+                    tile.scrollRectToVisible(NSRect::new(NSPoint::new(0.0, -150.0), NSSize::new(r.size.width, r.size.height + 300.0)));
+                }
+            }
+        }
+        let window = self.ivars().ui.borrow().as_ref().map(|ui| ui.window.clone());
+        NSApplication::sharedApplication(self.mtm()).activate_compat();
+        if let Some(window) = window {
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+
+    fn make_window(&self) -> Ui {
+        let mtm = self.mtm();
+        let me: Option<&AnyObject> = Some(self.as_super().as_super());
+        let size = NSSize::new(SIDE + 3.0 * TILE + 2.0 * GAP + 2.0 * MARGIN + 16.0, 660.0);
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, size),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable
+                    | NSWindowStyleMask::FullSizeContentView,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(ns!("Wisp"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitlebarAppearsTransparent(true);
+        window.setContentMinSize(NSSize::new(SIDE + TILE + 2.0 * MARGIN + 16.0, 400.0));
+        window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace);
+        let _: () = unsafe { msg_send![&window, setDelegate: self] };
+        window.center();
+        let content = window.contentView().unwrap();
+
+        // Settings on the left, on the usual translucent backing.
+        let side = NSVisualEffectView::initWithFrame(
+            NSVisualEffectView::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(SIDE, size.height)),
+        );
+        side.setMaterial(NSVisualEffectMaterial::Sidebar);
+        side.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&side);
+        // `y` counts from the top, or from the bottom if negative.
+        let place = |view: &NSView, x: f64, y: f64, width: f64, height: f64| {
+            let bottom = if y < 0.0 { -y - height } else { size.height - y - height };
+            view.setFrame(NSRect::new(NSPoint::new(x, bottom), NSSize::new(width, height)));
+            view.setAutoresizingMask(if y < 0.0 { NSAutoresizingMaskOptions::ViewMaxYMargin } else { NSAutoresizingMaskOptions::ViewMinYMargin });
+            side.addSubview(view);
+        };
+        let label = |size: f64, bold: bool| {
+            let label = NSTextField::labelWithString(ns!(""), mtm);
+            let font = if bold { NSFont::boldSystemFontOfSize(size) } else { NSFont::systemFontOfSize(size) };
+            label.setFont(Some(&font));
+            label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+            label
+        };
+        let now = label(19.0, true);
+        place(&now, 18.0, 48.0, SIDE - 36.0, 25.0);
+        let state = label(12.0, false);
+        state.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        place(&state, 18.0, 74.0, SIDE - 36.0, 17.0);
+        let button = |title: &NSString, action: Sel, target: Option<&AnyObject>, plain: bool| {
+            let button = FlatButton::alloc(mtm).set_ivars(plain);
+            let button: Retained<FlatButton> = unsafe { msg_send![super(button), initWithFrame: NSRect::ZERO] };
+            button.setBordered(false);
+            button.setTitle(title);
+            unsafe {
+                button.setTarget(target);
+                button.setAction(Some(action));
+            }
+            button.into_super()
+        };
+        let choose = button(ns!("Choose File…"), sel!(choose:), me, false);
+        place(&choose, 20.0, 108.0, SIDE - 40.0, 30.0);
+        let pause = button(ns!("Pause"), sel!(togglePause:), me, false);
+        place(&pause, 20.0, 146.0, 92.0, 30.0);
+        let remove = button(ns!("Remove"), sel!(stop:), me, false);
+        place(&remove, 120.0, 146.0, 92.0, 30.0);
+        let quit = button(ns!("Quit Wisp"), sel!(terminate:), None, true);
+        place(&quit, 20.0, -50.0, SIDE - 40.0, 30.0);
+        let switch = |title: &NSString, action: Sel, y: f64| -> Retained<NSControl> {
+            if !objc2::available!(macos = 10.15) {
+                let check = unsafe { NSButton::checkboxWithTitle_target_action(title, me, Some(action), mtm) };
+                place(&check, 20.0, y, SIDE - 40.0, 22.0);
+                return check.into_super();
+            }
+            let name = label(13.0, false);
+            name.setStringValue(title);
+            place(&name, 18.0, y + 2.0, SIDE - 80.0, 18.0);
+            let switch = NSSwitch::new(mtm);
+            switch.setControlSize(NSControlSize::Small);
+            unsafe {
+                switch.setTarget(me);
+                switch.setAction(Some(action));
+                let _: () = msg_send![&switch, setAccessibilityLabel: title];
+            }
+            let fit = switch.fittingSize();
+            place(&switch, SIDE - 20.0 - fit.width, y + (22.0 - fit.height) / 2.0, fit.width, fit.height);
+            switch.into_super()
+        };
+        let battery = switch(ns!("Pause on Battery"), sel!(toggleBattery:), 206.0);
+        let login = switch(ns!("Start at Login"), sel!(toggleLogin:), 240.0);
+
+        // Wallpapers on the right.
+        let mut tiles = Vec::new();
+        let groups: Vec<_> = art::GROUPS
+            .iter()
+            .map(|group| {
+                let heading = NSTextField::labelWithString(&NSString::from_str(group), mtm);
+                heading.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
+                heading.sizeToFit();
+                let members: Vec<_> = art::SCENES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.group == *group)
+                    .map(|(i, scene)| {
+                        let tile = Tile::alloc(mtm).set_ivars(RefCell::default());
+                        let tile: Retained<Tile> = unsafe { msg_send![super(tile), initWithFrame: NSRect::ZERO] };
+                        tile.setButtonType(NSButtonType::PushOnPushOff);
+                        tile.setBordered(false);
+                        tile.setTitle(&NSString::from_str(scene.name)); // for VoiceOver
+                        tile.setTag(i as isize);
+                        unsafe {
+                            tile.setTarget(me);
+                            tile.setAction(Some(sel!(pick:)));
+                        }
+                        tile
+                    })
+                    .collect();
+                tiles.extend(members.iter().cloned());
+                (heading, members)
+            })
+            .collect();
+        let area = NSRect::new(NSPoint::new(SIDE, 0.0), NSSize::new(size.width - SIDE, size.height));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), area);
+        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        scroll.setHasVerticalScroller(true);
+        scroll.setDrawsBackground(false);
+        let gallery = Gallery::alloc(mtm).set_ivars(groups);
+        let gallery: Retained<Gallery> = unsafe { msg_send![super(gallery), initWithFrame: NSRect::ZERO] };
+        for (heading, members) in gallery.ivars() {
+            gallery.addSubview(heading);
+            for tile in members {
+                gallery.addSubview(tile);
+            }
+        }
+        gallery.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        gallery.setFrameSize(scroll.contentSize());
+        scroll.setDocumentView(Some(&gallery));
+        content.addSubview(&scroll);
+        Ui { window, now, state, pause, remove, battery, login, tiles }
+    }
+
+    /// Makes the open window, if there is one, show the present choices.
+    fn refresh_window(&self) {
+        let ui = self.ivars().ui.borrow();
+        let Some(ui) = ui.as_ref() else { return };
+        let live = self.ivars().live.borrow().is_some();
+        let art = current_art().map(|s| s.name);
+        let video = current_video().filter(|_| live).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+        ui.now.setStringValue(&NSString::from_str(art.or(video.as_deref()).unwrap_or("System wallpaper")));
+        ui.pause.setTitle(if self.ivars().paused.get() { ns!("Resume") } else { ns!("Pause") });
+        ui.pause.setEnabled(live);
+        ui.state.setStringValue(match (live, art) {
+            (true, _) if self.ivars().paused.get() => ns!("Paused"),
+            (true, _) => ns!("Live"),
+            (false, Some(_)) => ns!("Still image"),
+            (false, None) => ns!("Pick one to get started"),
+        });
+        for button in [&ui.pause, &ui.remove] {
+            button.setHidden(!live && art.is_none());
+        }
+        for (switch, on) in [(&ui.battery, defaults().boolForKey(ns!("battery"))), (&ui.login, login_plist().exists())] {
+            let _: () = unsafe { msg_send![&**switch, setState: on as isize] };
+        }
+        for tile in &ui.tiles {
+            tile.setState((art.is_some() && art == art::SCENES.get(tile.tag() as usize).map(|s| s.name)) as isize);
+            NSView::setNeedsDisplay(tile, true);
+        }
     }
 
     fn alert(&self, text: &str) {
@@ -609,23 +1073,9 @@ impl App {
         let windows = make_windows(&mut source, self.mtm());
         self.set_live(Some(Live { source, windows }));
         self.draw_now();
-        self.ivars().motion.borrow_mut().look(true); // show off the new choice
-        if self.ivars().playing.get() {
-            self.wake();
-        }
     }
 
-    /// Finder in front means the desktop is what the user is looking at.
-    fn look(&self) {
-        let front = NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|a| a.bundleIdentifier());
-        let looking = front.is_some_and(|id| id.to_string() == "com.apple.finder");
-        self.ivars().motion.borrow_mut().look(looking);
-        if looking && self.ivars().playing.get() {
-            self.wake();
-        }
-    }
-
-    /// Starts drawing frames; `tick:` stops again once nothing moves.
+    /// Starts drawing frames, until the ticker is dropped.
     fn wake(&self) {
         if self.ivars().ticker.borrow().is_some() {
             return;
@@ -657,20 +1107,18 @@ impl App {
         self.draw_frame();
     }
 
-    /// Returns whether another frame is needed.
-    fn draw_frame(&self) -> bool {
+    fn draw_frame(&self) {
         let iv = self.ivars();
-        let Ok(live) = iv.live.try_borrow() else { return true };
-        let Some(Live { source: Source::Art(painter), .. }) = live.as_ref() else { return false };
-        let Some(scene) = current_art() else { return false };
+        let Ok(live) = iv.live.try_borrow() else { return };
+        let Some(Live { source: Source::Art(painter), .. }) = live.as_ref() else { return };
+        let Some(scene) = current_art() else { return };
         let now = Instant::now();
         let dt = iv.last_frame.replace(Some(now)).map_or(0.0, |l| (now - l).as_secs_f64());
         // Count in whole screen refreshes: when this code runs varies, when the frame shows does not.
         let dt = (dt * 60.0).round() / 60.0;
         let mut motion = iv.motion.borrow_mut();
-        let more = motion.step(dt, is_dark());
+        motion.step(dt, is_dark());
         painter.draw(scene, motion.dark, motion.clock);
-        more
     }
 
     fn set_live(&self, live: Option<Live>) {
@@ -794,6 +1242,7 @@ impl App {
         } else {
             self.alert("This file type is not supported.");
         }
+        self.refresh_window();
     }
 
     /// Play only while somebody can actually see the wallpaper.
@@ -813,7 +1262,6 @@ impl App {
                 Source::Art(_) => {
                     self.ivars().ticker.take();
                     if play {
-                        iv.motion.borrow_mut().look(true); // the desktop just came into view
                         self.wake();
                     }
                 }
@@ -833,6 +1281,8 @@ impl App {
             menu.addItem(&item);
         };
         let me: Option<&AnyObject> = Some(self.as_super().as_super());
+        add(ns!("Open Wisp"), sel!(openWindow:), me);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         for group in art::GROUPS {
             let gallery = NSMenu::new(mtm);
             gallery.setAutoenablesItems(false);
@@ -874,9 +1324,32 @@ impl App {
                 Some(i) => button.setImage(Some(&i)),
                 None => button.setTitle(ns!("≋")),
             }
+            unsafe {
+                button.setTarget(me);
+                button.setAction(Some(sel!(statusClicked:)));
+            }
+            button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         }
-        status.setMenu(Some(&menu));
+        *self.ivars().menu.borrow_mut() = Some(menu);
         *self.ivars().status.borrow_mut() = Some(status);
+    }
+
+    /// Never seen, as the app has no menu bar of its own, but it makes the usual keys work in the window.
+    fn add_shortcuts(&self) {
+        let mtm = self.mtm();
+        let bar = NSMenu::new(mtm);
+        let entry = NSMenuItem::new(mtm);
+        let menu = NSMenu::new(mtm);
+        for (title, action, key) in [
+            (ns!("Minimize"), sel!(performMiniaturize:), ns!("m")),
+            (ns!("Close"), sel!(performClose:), ns!("w")),
+            (ns!("Quit Wisp"), sel!(terminate:), ns!("q")),
+        ] {
+            unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(action), key) };
+        }
+        entry.setSubmenu(Some(&menu));
+        bar.addItem(&entry);
+        NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
     }
 
     fn observe(&self) {
@@ -888,7 +1361,6 @@ impl App {
             ws.addObserver_selector_name_object(self, sel!(screensSlept:), Some(NSWorkspaceScreensDidSleepNotification), None);
             ws.addObserver_selector_name_object(self, sel!(screensWoke:), Some(NSWorkspaceScreensDidWakeNotification), None);
             ws.addObserver_selector_name_object(self, sel!(refreshArt:), Some(NSWorkspaceActiveSpaceDidChangeNotification), None);
-            ws.addObserver_selector_name_object(self, sel!(appActivated:), Some(NSWorkspaceDidActivateApplicationNotification), None);
             // Immediately: by default these wait until the app is active, which a menu bar app rarely is.
             NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object_suspensionBehavior(
                 self, sel!(refreshArt:), Some(ns!("AppleInterfaceThemeChangedNotification")), None,
@@ -907,7 +1379,11 @@ pub fn run() {
     nsapp.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let app = App::new(mtm); // lives until the process exits
     app.build_menu();
+    app.add_shortcuts();
+    // Only the optional applicationShouldHandleReopen: is used, so skip formal protocol conformance.
+    let _: () = unsafe { msg_send![&nsapp, setDelegate: &*app] };
     app.observe();
+    init_login();
     match std::env::args().nth(1).filter(|a| !a.starts_with('-')) {
         Some(path) => match std::fs::canonicalize(&path) {
             Ok(p) => app.apply(&p.to_string_lossy()),
@@ -921,6 +1397,9 @@ pub fn run() {
                 if std::path::Path::new(&p).exists() {
                     app.apply(&p);
                 }
+            }
+            if !std::env::args().any(|a| a == BACKGROUND) {
+                app.open_window();
             }
         }
     }

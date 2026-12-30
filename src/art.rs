@@ -11,9 +11,6 @@ pub const COLUMNS: u32 = 192;
 
 /// Enough for motion this slow to look smooth, as long as the frames are evenly spaced.
 pub const FPS: f64 = 30.0;
-/// Every frame makes the system redraw the whole screen. So a wallpaper moves for this many seconds
-/// once someone looks at the desktop, then eases to a stop and costs nothing.
-const LIVELY_FOR: f64 = 60.0;
 
 type Pair = [u32; 2]; // 0xRRGGBB, top and bottom
 
@@ -904,32 +901,20 @@ pub fn shader(scene: &Scene, header: &str, main: &str) -> String {
     [header, &body.replace("WAVES", &waves).replace("LAYERS", &layers), &main].concat()
 }
 
-/// Decides how fast a wallpaper moves.
+/// Where the animation is.
 pub struct Motion {
     pub clock: f64, // seconds of animation shown so far
     pub dark: f32,  // 0 = light, 1 = dark, in between while fading
-    pace: f64,      // 0 = still, 1 = full speed
-    lively_left: f64,
 }
 
 impl Motion {
-    pub const NEW: Self = Self { clock: 0.0, dark: 0.0, pace: 0.0, lively_left: 0.0 };
+    pub const NEW: Self = Self { clock: 0.0, dark: 0.0 };
 
-    /// The desktop came to the front, or left it.
-    pub fn look(&mut self, looking: bool) {
-        self.lively_left = if looking { LIVELY_FOR } else { 0.0 };
-    }
-
-    /// Moves on by `dt` seconds. Returns whether there is more to come; if not, stop drawing.
-    pub fn step(&mut self, dt: f64, dark: bool) -> bool {
+    /// Moves on by `dt` seconds.
+    pub fn step(&mut self, dt: f64, dark: bool) {
         let dt = dt.min(0.1); // no jump after a pause
-        self.lively_left = (self.lively_left - dt).max(0.0);
-        let goal = if self.lively_left > 0.0 { 1.0 } else { 0.0 };
-        self.pace += (goal - self.pace).clamp(-0.25 * dt, 0.8 * dt);
-        self.clock += dt * self.pace * self.pace * (3.0 - 2.0 * self.pace); // eases in and out
-        let goal = dark as u32 as f32;
-        self.dark += (goal - self.dark).clamp(-dt as f32, dt as f32); // one-second fade
-        self.pace > 0.0 || self.lively_left > 0.0 || self.dark != goal
+        self.clock += dt;
+        self.dark += (dark as u32 as f32 - self.dark).clamp(-dt as f32, dt as f32); // one-second fade
     }
 }
 

@@ -16,7 +16,7 @@ use core::ptr::{addr_of, addr_of_mut, null_mut};
 
 use crate::art;
 use crate::bindings::*;
-use windows_core::{implement, w, Interface, BOOL, BSTR, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
+use windows_core::{implement, w, Interface, BOOL, BSTR, GUID, HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR};
 
 // ---- minimal runtime -------------------------------------------------------
 
@@ -52,6 +52,7 @@ extern "C" {
     fn memset(d: *mut c_void, c: i32, n: usize) -> *mut c_void;
     fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> i32;
     fn wcslen(s: *const u16) -> usize;
+    fn RtlGetNtVersionNumbers(major: *mut u32, minor: *mut u32, build: *mut u32); // not subject to compatibility shims
 }
 
 /// Named in unwind tables but never reached, because panics abort. 1 = ExceptionContinueSearch.
@@ -68,10 +69,13 @@ static _fltused: i32 = 0; // expected by the linker when floats are used
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE: u32 = WM_APP + 2;
 const WM_STILL: u32 = WM_APP + 3;
+const WM_OPEN: u32 = WM_APP + 4; // sent by a second copy of the app
+const BACKGROUND: &str = "--background"; // started with Windows, so without the window
 const DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
 const KEY: PCWSTR = w!("Software\\Wisp");
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const DESKTOP: PCWSTR = w!("Control Panel\\Desktop");
+const STARTUP_APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const THEME: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const MENU_ART: usize = 100; // menu ids from here on are built-in wallpapers
 const NAME: PCWSTR = w!("Wisp");
@@ -113,8 +117,6 @@ struct State {
     animating: bool,
     last_frame: f64, // seconds; 0 right after a pause
     motion: art::Motion,
-    looking: bool, // the desktop is the active window
-    awake: bool,   // something is moving
     drawing: bool, // a still image is being drawn on another thread
     redraw: bool,  // and another one is needed after it
     lock_asked: bool, // the user just switched the lock screen on or off, so report problems
@@ -125,6 +127,7 @@ struct State {
     display_off: bool,
     taskbar_created: u32,
     media_ready: bool,
+    ui: Option<window::Ui>, // present only while the window is open
 }
 
 struct Global(UnsafeCell<State>);
@@ -136,8 +139,6 @@ static STATE: Global = Global(UnsafeCell::new(State {
     animating: false,
     last_frame: 0.0,
     motion: art::Motion::NEW,
-    looking: false,
-    awake: false,
     drawing: false,
     redraw: false,
     lock_asked: false,
@@ -148,6 +149,7 @@ static STATE: Global = Global(UnsafeCell::new(State {
     display_off: false,
     taskbar_created: 0,
     media_ready: false,
+    ui: None,
 }));
 
 /// Each use is short: never hold the reference across a call that pumps messages.
@@ -162,8 +164,13 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// What dialogs belong to.
+fn owner() -> HWND {
+    st().ui.as_ref().map_or(st().main, |ui| ui.hwnd)
+}
+
 unsafe fn alert(text: PCWSTR) {
-    MessageBoxW(Some(st().main), text, NAME, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    MessageBoxW(Some(owner()), text, NAME, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 unsafe fn reg_flag(name: PCWSTR) -> bool {
@@ -204,13 +211,29 @@ unsafe fn toggle_autostart() {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
         return;
     }
+    // Forget an earlier "Disabled" in Task Manager, which would win over the entry below.
+    let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, STARTUP_APPROVED, NAME);
+    set_autostart();
+}
+
+/// Starts this copy of the app at sign-in.
+unsafe fn set_autostart() {
     let mut exe = alloc::vec![0u16; 32768];
     let n = GetModuleFileNameW(None, &mut exe) as usize;
     let mut v = Vec::with_capacity(n + 3);
     v.push(b'"' as u16);
     v.extend_from_slice(&exe[..n]);
-    v.extend_from_slice(&[b'"' as u16, 0]);
+    v.extend(wide(&format!("\" {BACKGROUND}")));
     reg_set_string(RUN, NAME, &v);
+}
+
+/// Starting with Windows is on until the user switches it off. Later launches only update the
+/// path, in case the app was moved or replaced by a newer download.
+unsafe fn init_autostart() {
+    if is_autostart() || !reg_flag(w!("AutostartSet")) {
+        set_autostart();
+        reg_set_flag(w!("AutostartSet"), true);
+    }
 }
 
 /// Calls a DLL function loaded on first use. The media and dialog libraries stay out of memory
@@ -225,10 +248,40 @@ macro_rules! late {
 }
 type Ptr = *mut c_void;
 
+#[path = "window.rs"]
+mod window; // after `late!`, which it uses
+
 /// Turns a late-bound "create" call into the interface it returned.
 unsafe fn created<T: Interface>(hr: Option<HRESULT>, p: Ptr) -> windows_core::Result<T> {
     hr.unwrap_or(E_FAIL).ok()?;
     if p.is_null() { Err(E_FAIL.into()) } else { Ok(T::from_raw(p)) }
+}
+
+/// Windows has no documented calls for dark menus. These uxtheme functions have no
+/// names, only numbers, and exist since Windows 10 1809.
+unsafe fn uxtheme(number: usize) -> Option<unsafe extern "system" fn() -> isize> {
+    let (mut major, mut minor, mut build) = (0u32, 0u32, 0u32);
+    RtlGetNtVersionNumbers(&mut major, &mut minor, &mut build);
+    if major < 10 || build & 0xFFFF < 17763 {
+        return None; // the numbers may mean something else there
+    }
+    GetProcAddress(LoadLibraryW(w!("uxtheme.dll")).ok()?, PCSTR(number as _))
+}
+
+/// Lets menus and the file dialog follow the dark app mode.
+unsafe fn follow_dark_mode() {
+    if let Some(f) = uxtheme(135) {
+        // SetPreferredAppMode(AllowDark); in 1809 AllowDarkModeForApp(true), which takes the same 1.
+        let f: unsafe extern "system" fn(i32) -> i32 = core::mem::transmute(f);
+        f(1);
+    }
+    for number in [104, 136] {
+        // RefreshImmersiveColorPolicyState, FlushMenuThemes
+        if let Some(f) = uxtheme(number) {
+            let f: unsafe extern "system" fn() = core::mem::transmute(f);
+            f();
+        }
+    }
 }
 
 // ---- desktop integration -----------------------------------------------------
@@ -418,6 +471,7 @@ unsafe fn show_still(lock: Lock) {
             }
             _ => alert(w!("Your earlier lock screen could not be brought back. Choose one in Settings > Personalization > Lock screen.")),
         }
+        window::refresh();
     }
 }
 
@@ -618,9 +672,6 @@ unsafe fn pick_art(scene: &art::Scene) {
     remove_live();
     st().paused = false;
     start_live(); // first, so the choice shows at once; without a usable GPU the still image has to do
-    st().motion.look(true); // show off the new choice
-    st().awake = true;
-    animate();
     update_still();
 }
 
@@ -804,7 +855,7 @@ unsafe fn draw_art(all: bool) {
     if all {
         s.motion.dark = dark as u8 as f32; // no fade
     }
-    s.awake = s.motion.step(dt, dark);
+    s.motion.step(dt, dark);
     let Some(painter) = &s.painter else { return };
     let mut lost = false;
     for sc in &s.screens {
@@ -835,17 +886,24 @@ unsafe extern "system" fn frame_timer(_: HWND, _: u32, _: usize, _: u32) {
     while DwmFlush().is_ok() && seconds() < due {}
     draw_art(false);
     animate();
+    if st().animating {
+        start_frame_timer(); // counts from now, so a slow frame cannot crowd out the other timers
+    }
 }
 
-/// Runs the frame timer only while something moves where it can be seen.
+unsafe fn start_frame_timer() {
+    SetCoalescableTimer(Some(st().main), 4, 10, Some(frame_timer), TIMERV_NO_COALESCING);
+}
+
+/// Runs the frame timer only while a built-in wallpaper can be seen.
 unsafe fn animate() {
     let s = st();
-    let on = s.awake && s.screens.iter().any(|sc| sc.playing && matches!(sc.show, Show::Art(_)));
+    let on = s.screens.iter().any(|sc| sc.playing && matches!(sc.show, Show::Art(_)));
     if on != s.animating {
         s.animating = on;
         s.last_frame = 0.0;
         if on {
-            SetCoalescableTimer(Some(s.main), 4, 10, Some(frame_timer), TIMERV_NO_COALESCING);
+            start_frame_timer();
         } else {
             let _ = KillTimer(Some(s.main), 4);
         }
@@ -996,7 +1054,6 @@ unsafe fn sync() {
     let mut power = SYSTEM_POWER_STATUS::default();
     let on_battery = GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus == 0;
     let idle = s.paused || s.locked || s.display_off || (on_battery && reg_flag(w!("Battery")));
-    let mut revealed = false;
     for sc in s.screens.iter_mut() {
         let play = !idle && {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -1013,20 +1070,8 @@ unsafe fn sync() {
             };
             if done.is_ok() {
                 sc.playing = play;
-                revealed |= play;
             }
         }
-    }
-    let front = GetForegroundWindow();
-    let looking = class_is(front, "Progman") || class_is(front, "WorkerW");
-    if looking != s.looking {
-        s.looking = looking;
-        s.motion.look(looking);
-        s.awake |= looking;
-    }
-    if revealed {
-        s.motion.look(true); // the desktop just came into view
-        s.awake = true;
     }
     animate();
 }
@@ -1081,7 +1126,7 @@ unsafe fn choose() {
     let mut file = alloc::vec![0u16; 32768];
     let mut o: OPENFILENAMEW = zeroed();
     o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    o.hwndOwner = st().main;
+    o.hwndOwner = owner();
     o.lpstrFilter = PCWSTR(filter.as_ptr());
     o.lpstrFile = PWSTR(file.as_mut_ptr());
     o.nMaxFile = file.len() as u32;
@@ -1111,6 +1156,8 @@ unsafe fn tray(msg: NOTIFY_ICON_MESSAGE) {
 
 unsafe fn show_menu() {
     let Ok(menu) = CreatePopupMenu() else { return };
+    let _ = AppendMenuW(menu, MF_STRING, 8, w!("Open Wisp"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let live = !st().screens.is_empty();
     let grey = if live { MF_STRING } else { MF_GRAYED };
     let check = |on: bool| if on { MF_CHECKED } else { MF_STRING };
@@ -1139,7 +1186,12 @@ unsafe fn show_menu() {
     let _ = SetForegroundWindow(st().main); // so that clicking elsewhere closes the menu
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, st().main, None);
     let _ = DestroyMenu(menu);
-    match cmd.0 {
+    act(cmd.0 as usize);
+}
+
+/// Carries out a choice from the menu or the window.
+unsafe fn act(id: usize) {
+    match id {
         1 => choose(),
         2 => {
             st().paused = !st().paused;
@@ -1162,13 +1214,16 @@ unsafe fn show_menu() {
         }
         6 => {
             let _ = DestroyWindow(st().main);
+            return;
         }
+        8 => return window::open(),
         id => {
-            if let Some(scene) = (id as usize).checked_sub(MENU_ART).and_then(|i| art::SCENES.get(i)) {
+            if let Some(scene) = id.checked_sub(MENU_ART).and_then(|i| art::SCENES.get(i)) {
                 pick_art(scene);
             }
         }
     }
+    window::refresh();
 }
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1179,7 +1234,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             1 => Lock::Failed,
             _ => Lock::NoBackup,
         }),
-        WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => show_menu(),
+        WM_TRAY if lp.0 as u32 == WM_LBUTTONUP => window::open(),
+        WM_TRAY if lp.0 as u32 == WM_RBUTTONUP => show_menu(),
+        WM_OPEN => window::open(),
         WM_ENGINE => {
             let (generation, index) = (lp.0 as usize >> 8, lp.0 as usize & 0xFF);
             if generation != st().generation {
@@ -1188,6 +1245,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if MF_MEDIA_ENGINE_EVENT(wp.0 as i32) == MF_MEDIA_ENGINE_EVENT_ERROR {
                 remove_live();
                 update_still(); // for the lock screen
+                window::refresh();
                 alert(w!("Windows cannot play this video. Try an H.264 .mp4 file."));
             } else if let Some(sc) = st().screens.get(index) {
                 fit(sc);
@@ -1221,6 +1279,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DESTROY => {
             tray(NIM_DELETE);
+            if let Some(hwnd) = st().ui.as_ref().map(|ui| ui.hwnd) {
+                let _ = DestroyWindow(hwnd);
+            }
             stop_live();
             PostQuitMessage(0);
         }
@@ -1239,17 +1300,17 @@ unsafe extern "system" fn rebuild_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     update_still();
     if !st().path.is_empty() || current_art().is_some() {
         start_live();
+        window::refresh();
     }
 }
 
 unsafe extern "system" fn art_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(Some(hwnd), id);
+    follow_dark_mode();
+    window::update_theme();
     update_still();
-    if st().screens.iter().any(|sc| sc.playing) {
-        st().awake = true; // fade to the new colours
-        animate();
-    } else {
-        draw_art(true);
+    if !st().animating {
+        draw_art(true); // otherwise the next frames fade to the new colours
     }
 }
 
@@ -1257,12 +1318,36 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// The first command line argument, NUL-terminated; empty if there is none.
+unsafe fn argument() -> Vec<u16> {
+    let mut argc = 0;
+    let argv = CommandLineToArgvW(GetCommandLineW(), &mut argc);
+    if argc < 2 || argv.is_null() {
+        return Vec::new();
+    }
+    (*argv.add(1)).as_wide().iter().copied().chain(Some(0)).collect()
+}
+
 unsafe fn run() {
+    let mut arg = argument();
+    let background = arg == wide(BACKGROUND);
+    if background {
+        arg.clear();
+    }
     let mutex = CreateMutexW(None, true, w!("Local\\WispSingleInstance"));
     if mutex.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
+        // Opened again while running: have the first copy show its window.
+        if let (false, Ok(first)) = (background, FindWindowW(NAME, NAME)) {
+            let mut process = 0;
+            GetWindowThreadProcessId(first, Some(&mut process));
+            let _ = AllowSetForegroundWindow(process);
+            let _ = PostMessageW(Some(first), WM_OPEN, WPARAM(0), LPARAM(0));
+        }
         return;
     }
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    follow_dark_mode();
+    init_autostart();
     let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
     let mut class: WNDCLASSW = zeroed();
     class.hInstance = instance;
@@ -1272,6 +1357,12 @@ unsafe fn run() {
     class.lpfnWndProc = Some(video_proc);
     class.lpszClassName = w!("WispVideo");
     class.hbrBackground = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+    RegisterClassW(&class);
+    class.lpfnWndProc = Some(window::window_proc);
+    class.lpszClassName = w!("WispWindow");
+    class.hbrBackground = HBRUSH::default();
+    class.hCursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+    class.hIcon = LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default();
     RegisterClassW(&class);
 
     st().taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -1284,12 +1375,8 @@ unsafe fn run() {
     let _ = WTSRegisterSessionNotification(main, NOTIFY_FOR_THIS_SESSION);
     let _ = RegisterPowerSettingNotification(HANDLE(main.0), &DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-    let mut argc = 0;
-    let argv = CommandLineToArgvW(GetCommandLineW(), &mut argc);
-    let arg = if argc > 1 && !argv.is_null() { (*argv.add(1)).as_wide().to_vec() } else { Vec::new() };
     if !arg.is_empty() {
         let mut full = alloc::vec![0u16; 32768];
-        let arg: Vec<u16> = arg.into_iter().chain(Some(0)).collect();
         let n = GetFullPathNameW(PCWSTR(arg.as_ptr()), Some(&mut full), None) as usize;
         full.truncate(n + 1);
         apply(full);
@@ -1303,10 +1390,16 @@ unsafe fn run() {
             st().path = Vec::new();
         }
         start_live();
+        if !background {
+            window::open();
+        }
     }
 
     let mut m = MSG::default();
     while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+        if st().ui.as_ref().is_some_and(|ui| IsDialogMessageW(ui.hwnd, &m).as_bool()) {
+            continue; // Tab, arrows and so on
+        }
         let _ = TranslateMessage(&m);
         DispatchMessageW(&m);
     }
